@@ -1,0 +1,342 @@
+package imgdecode
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"io"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+
+	_ "image/gif"
+	_ "image/jpeg"
+
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
+
+	"github.com/steelbrain/show-me/internal/ico"
+	"github.com/steelbrain/show-me/internal/pnm"
+	"github.com/steelbrain/show-me/internal/tga"
+)
+
+const (
+	DefaultMaxBytes  int64 = 100 << 20
+	DefaultMaxPixels int64 = 64_000_000
+)
+
+// Options controls defensive limits for decoding untrusted image input.
+type Options struct {
+	MaxBytes   int64
+	MaxPixels  int64
+	Background Background
+}
+
+// Background describes an optional color to composite behind transparent input.
+type Background struct {
+	Enabled bool
+	Color   color.NRGBA
+}
+
+// Result is a decoded image normalized to PNG for terminal transfer.
+type Result struct {
+	PNG    []byte
+	Format string
+	Width  int
+	Height int
+}
+
+// DecodeToPNG reads, validates, decodes, and re-encodes an image as PNG.
+func DecodeToPNG(r io.Reader, opts Options) (Result, error) {
+	opts = normalizeOptions(opts)
+
+	data, err := readLimited(r, opts.MaxBytes)
+	if err != nil {
+		return Result{}, err
+	}
+	if len(data) == 0 {
+		return Result{}, errors.New("image input is empty")
+	}
+
+	cfg, format, err := decodeConfig(data)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := validateConfig(cfg, opts.MaxPixels); err != nil {
+		return Result{}, err
+	}
+
+	img, err := decodeImage(data)
+	if err != nil {
+		return Result{}, err
+	}
+	if opts.Background.Enabled {
+		img = flattenBackground(img, opts.Background.Color)
+	}
+
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		return Result{}, fmt.Errorf("encode PNG: %w", err)
+	}
+
+	return Result{
+		PNG:    out.Bytes(),
+		Format: format,
+		Width:  cfg.Width,
+		Height: cfg.Height,
+	}, nil
+}
+
+// ParseBackground parses a background color name or hex value.
+func ParseBackground(value string) (Background, error) {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	switch normalized {
+	case "", "none", "transparent":
+		return Background{}, nil
+	case "black":
+		return opaqueBackground(0x00, 0x00, 0x00), nil
+	case "white":
+		return opaqueBackground(0xff, 0xff, 0xff), nil
+	case "red":
+		return opaqueBackground(0xff, 0x00, 0x00), nil
+	case "green":
+		return opaqueBackground(0x00, 0x80, 0x00), nil
+	case "blue":
+		return opaqueBackground(0x00, 0x00, 0xff), nil
+	case "yellow":
+		return opaqueBackground(0xff, 0xff, 0x00), nil
+	case "cyan":
+		return opaqueBackground(0x00, 0xff, 0xff), nil
+	case "magenta":
+		return opaqueBackground(0xff, 0x00, 0xff), nil
+	case "gray", "grey":
+		return opaqueBackground(0x80, 0x80, 0x80), nil
+	}
+
+	bg, err := parseHexBackground(normalized)
+	if err != nil {
+		return Background{}, fmt.Errorf("invalid background %q", value)
+	}
+	return bg, nil
+}
+
+// SupportedFormats returns the raster formats decoded by this package.
+func SupportedFormats() []string {
+	formats := []string{"bmp", "cur", "gif", "ico", "jpeg", "jpg", "pbm", "pgm", "png", "pnm", "ppm", "tga", "tif", "tiff", "webp"}
+	sort.Strings(formats)
+	return formats
+}
+
+func normalizeOptions(opts Options) Options {
+	if opts.MaxBytes <= 0 {
+		opts.MaxBytes = DefaultMaxBytes
+	}
+	if opts.MaxPixels <= 0 {
+		opts.MaxPixels = DefaultMaxPixels
+	}
+	return opts
+}
+
+func flattenBackground(img image.Image, bg color.NRGBA) image.Image {
+	bounds := img.Bounds()
+	dst := image.NewRGBA(bounds)
+	draw.Draw(dst, bounds, &image.Uniform{C: bg}, image.Point{}, draw.Src)
+	draw.Draw(dst, bounds, img, bounds.Min, draw.Over)
+	return dst
+}
+
+func opaqueBackground(r uint8, g uint8, b uint8) Background {
+	return Background{
+		Enabled: true,
+		Color: color.NRGBA{
+			R: r,
+			G: g,
+			B: b,
+			A: 0xff,
+		},
+	}
+}
+
+func parseHexBackground(value string) (Background, error) {
+	hexValue := strings.TrimPrefix(value, "#")
+	switch len(hexValue) {
+	case 3:
+		r, err := parseRepeatedHexByte(hexValue[0])
+		if err != nil {
+			return Background{}, err
+		}
+		g, err := parseRepeatedHexByte(hexValue[1])
+		if err != nil {
+			return Background{}, err
+		}
+		b, err := parseRepeatedHexByte(hexValue[2])
+		if err != nil {
+			return Background{}, err
+		}
+		return Background{Enabled: true, Color: color.NRGBA{R: r, G: g, B: b, A: 0xff}}, nil
+	case 4:
+		r, err := parseRepeatedHexByte(hexValue[0])
+		if err != nil {
+			return Background{}, err
+		}
+		g, err := parseRepeatedHexByte(hexValue[1])
+		if err != nil {
+			return Background{}, err
+		}
+		b, err := parseRepeatedHexByte(hexValue[2])
+		if err != nil {
+			return Background{}, err
+		}
+		a, err := parseRepeatedHexByte(hexValue[3])
+		if err != nil {
+			return Background{}, err
+		}
+		return Background{Enabled: true, Color: color.NRGBA{R: r, G: g, B: b, A: a}}, nil
+	case 6:
+		return parseLongHexBackground(hexValue, false)
+	case 8:
+		return parseLongHexBackground(hexValue, true)
+	default:
+		return Background{}, errors.New("invalid hex background length")
+	}
+}
+
+func parseLongHexBackground(value string, withAlpha bool) (Background, error) {
+	r, err := parseHexByte(value[0:2])
+	if err != nil {
+		return Background{}, err
+	}
+	g, err := parseHexByte(value[2:4])
+	if err != nil {
+		return Background{}, err
+	}
+	b, err := parseHexByte(value[4:6])
+	if err != nil {
+		return Background{}, err
+	}
+
+	a := uint8(0xff)
+	if withAlpha {
+		a, err = parseHexByte(value[6:8])
+		if err != nil {
+			return Background{}, err
+		}
+	}
+
+	return Background{Enabled: true, Color: color.NRGBA{R: r, G: g, B: b, A: a}}, nil
+}
+
+func parseRepeatedHexByte(value byte) (uint8, error) {
+	n, err := strconv.ParseUint(string([]byte{value, value}), 16, 8)
+	if err != nil {
+		return 0, err
+	}
+	return uint8(n), nil
+}
+
+func parseHexByte(value string) (uint8, error) {
+	n, err := strconv.ParseUint(value, 16, 8)
+	if err != nil {
+		return 0, err
+	}
+	return uint8(n), nil
+}
+
+func readLimited(r io.Reader, maxBytes int64) ([]byte, error) {
+	limit := maxBytes + 1
+	if maxBytes == math.MaxInt64 {
+		limit = maxBytes
+	}
+
+	var buf bytes.Buffer
+	n, err := buf.ReadFrom(io.LimitReader(r, limit))
+	if err != nil {
+		return nil, err
+	}
+	if n > maxBytes {
+		return nil, fmt.Errorf("image exceeds byte limit of %d", maxBytes)
+	}
+	return buf.Bytes(), nil
+}
+
+func decodeConfig(data []byte) (image.Config, string, error) {
+	if isPNM(data) {
+		cfg, err := pnm.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return image.Config{}, "", err
+		}
+		return cfg, "pnm", nil
+	}
+	if ico.Is(data) {
+		return ico.DecodeConfig(bytes.NewReader(data))
+	}
+	if tga.Is(data) {
+		cfg, err := tga.DecodeConfig(bytes.NewReader(data))
+		return cfg, "tga", err
+	}
+
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return image.Config{}, "", err
+	}
+	return cfg, format, nil
+}
+
+func validateConfig(cfg image.Config, maxPixels int64) error {
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return fmt.Errorf("invalid image dimensions %dx%d", cfg.Width, cfg.Height)
+	}
+
+	width := int64(cfg.Width)
+	height := int64(cfg.Height)
+	if width > math.MaxInt64/height {
+		return fmt.Errorf("image dimensions %dx%d overflow pixel count", cfg.Width, cfg.Height)
+	}
+
+	pixels := width * height
+	if pixels > maxPixels {
+		return fmt.Errorf("image has %d pixels, over limit of %d", pixels, maxPixels)
+	}
+
+	return nil
+}
+
+func decodeImage(data []byte) (image.Image, error) {
+	if isPNM(data) {
+		img, err := pnm.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		return img, nil
+	}
+	if ico.Is(data) {
+		img, _, err := ico.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		return img, nil
+	}
+	if tga.Is(data) {
+		img, err := tga.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		return img, nil
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return img, nil
+}
+
+func isPNM(data []byte) bool {
+	return len(data) >= 2 && data[0] == 'P' && data[1] >= '1' && data[1] <= '6'
+}

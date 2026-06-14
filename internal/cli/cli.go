@@ -1,0 +1,388 @@
+package cli
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/steelbrain/show-me/internal/imgdecode"
+	"github.com/steelbrain/show-me/internal/kitty"
+)
+
+const usage = `Usage:
+  show-me [flags] <image> [...]
+
+Flags:
+  -h, --help               show help
+      --list-formats       list supported input formats
+  -w, --width int          placement width in terminal cells
+      --height int         placement height in terminal cells
+      --fit                fit within terminal or explicit size while preserving aspect ratio (default true)
+      --no-fit             disable automatic aspect-preserving fit
+      --center             center placement horizontally when terminal size is known (default true)
+      --no-center          disable horizontal centering
+      --background string  background for transparent pixels: none, white, black, name, or hex (default "none")
+      --force              skip terminal checks and write image escape sequences anyway
+      --no-newline         do not print a newline after each image
+      --no-cursor-move     ask the terminal not to move the cursor after placement
+
+Environment:
+  SHOW_ME_FORCE=true       skip terminal checks and write image escape sequences anyway
+  SHOW_ME_MAX_BYTES=n      maximum input bytes per image (default 104857600)
+  SHOW_ME_MAX_PIXELS=n     maximum decoded pixels per image (default 64000000)
+`
+
+const (
+	envForce     = "SHOW_ME_FORCE"
+	envMaxBytes  = "SHOW_ME_MAX_BYTES"
+	envMaxPixels = "SHOW_ME_MAX_PIXELS"
+)
+
+// Run executes the show-me command.
+func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, terminal Terminal) error {
+	flags := flag.NewFlagSet("show-me", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+
+	var (
+		help         bool
+		listFormats  bool
+		columns      int
+		rows         int
+		fit          bool
+		noFit        bool
+		center       bool
+		noCenter     bool
+		background   string
+		force        bool
+		noNewline    bool
+		noCursorMove bool
+	)
+
+	flags.BoolVar(&help, "help", false, "show help")
+	flags.BoolVar(&help, "h", false, "show help")
+	flags.BoolVar(&listFormats, "list-formats", false, "list supported input formats")
+	flags.IntVar(&columns, "width", 0, "placement width in terminal cells")
+	flags.IntVar(&columns, "w", 0, "placement width in terminal cells")
+	flags.IntVar(&rows, "height", 0, "placement height in terminal cells")
+	flags.BoolVar(&fit, "fit", true, "fit within terminal or explicit size while preserving aspect ratio")
+	flags.BoolVar(&noFit, "no-fit", false, "disable automatic aspect-preserving fit")
+	flags.BoolVar(&center, "center", true, "center placement horizontally when terminal size is known")
+	flags.BoolVar(&noCenter, "no-center", false, "disable horizontal centering")
+	flags.StringVar(&background, "background", "none", "background for transparent pixels: none, white, black, name, or hex")
+	flags.BoolVar(&force, "force", false, "skip terminal checks and write image escape sequences anyway")
+	flags.BoolVar(&noNewline, "no-newline", false, "do not print a newline after each image")
+	flags.BoolVar(&noCursorMove, "no-cursor-move", false, "ask the terminal not to move the cursor")
+	flags.Usage = func() {
+		fmt.Fprint(stderr, usage)
+	}
+
+	if err := flags.Parse(normalizeBoolFlagArgs(args, "fit", "center")); err != nil {
+		return err
+	}
+	if noFit {
+		fit = false
+	}
+	if noCenter {
+		center = false
+	}
+	if help {
+		fmt.Fprint(stdout, usage)
+		return nil
+	}
+	if listFormats {
+		fmt.Fprintln(stdout, strings.Join(imgdecode.SupportedFormats(), "\n"))
+		return nil
+	}
+	forceFromEnv, err := envBool(envForce)
+	if err != nil {
+		return err
+	}
+	force = force || forceFromEnv
+	if columns < 0 || rows < 0 {
+		return errors.New("width and height must be non-negative")
+	}
+	parsedBackground, err := imgdecode.ParseBackground(background)
+	if err != nil {
+		return err
+	}
+	decodeOpts, err := decodeOptionsFromEnv()
+	if err != nil {
+		return err
+	}
+	decodeOpts.Background = parsedBackground
+	if flags.NArg() == 0 {
+		return errors.New("at least one image path is required")
+	}
+	if terminal == nil {
+		terminal = noTerminal{}
+	}
+	if !force {
+		if !terminal.IsTerminal() {
+			return errors.New("stdout is not a terminal; use --force or SHOW_ME_FORCE=true to write image escape sequences anyway")
+		}
+		supported, err := terminal.SupportsKittyGraphics()
+		if err != nil {
+			return fmt.Errorf("could not detect Kitty graphics support: %w; use --force or SHOW_ME_FORCE=true if this terminal supports Kitty graphics", err)
+		}
+		if !supported {
+			return errors.New("terminal does not report Kitty graphics support; use --force or SHOW_ME_FORCE=true if this terminal supports Kitty graphics")
+		}
+	}
+
+	basePlacement := kitty.Placement{
+		Columns:      columns,
+		Rows:         rows,
+		NoCursorMove: noCursorMove,
+	}
+	terminalSize, hasTerminalSize := terminal.Size()
+
+	stdinUsed := false
+	for _, path := range flags.Args() {
+		if path == "-" {
+			if stdinUsed {
+				return errors.New("stdin image path '-' can only be used once")
+			}
+			stdinUsed = true
+		}
+		renderOpts := renderOptions{
+			decode:          decodeOpts,
+			placement:       basePlacement,
+			fit:             fit,
+			center:          center,
+			terminalSize:    terminalSize,
+			hasTerminalSize: hasTerminalSize,
+		}
+		if err := renderPath(path, stdin, stdout, renderOpts); err != nil {
+			return err
+		}
+		if !noNewline {
+			if _, err := fmt.Fprintln(stdout); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+type renderOptions struct {
+	decode          imgdecode.Options
+	placement       kitty.Placement
+	fit             bool
+	center          bool
+	terminalSize    TerminalSize
+	hasTerminalSize bool
+}
+
+func renderPath(path string, stdin io.Reader, stdout io.Writer, opts renderOptions) error {
+	if path == "-" {
+		return renderReader("stdin", stdin, stdout, opts)
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	defer file.Close()
+
+	return renderReader(path, file, stdout, opts)
+}
+
+func renderReader(label string, r io.Reader, stdout io.Writer, opts renderOptions) error {
+	result, err := imgdecode.DecodeToPNG(r, opts.decode)
+	if err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	placement := resolvePlacement(opts, result.Width, result.Height)
+	if err := writeCenterPadding(stdout, opts, placement, result.Width, result.Height); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	if err := kitty.WritePNG(stdout, result.PNG, placement); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	return nil
+}
+
+func resolvePlacement(opts renderOptions, imageWidth int, imageHeight int) kitty.Placement {
+	placement := opts.placement
+	if !opts.fit || imageWidth <= 0 || imageHeight <= 0 {
+		return placement
+	}
+
+	if placement.Columns > 0 && placement.Rows > 0 {
+		return fitWithinBounds(placement, placement.Columns, placement.Rows, opts.terminalSize, imageWidth, imageHeight)
+	}
+	if placement.Columns > 0 || placement.Rows > 0 {
+		return placement
+	}
+	if !opts.hasTerminalSize || opts.terminalSize.Columns <= 0 || opts.terminalSize.Rows <= 0 {
+		return placement
+	}
+
+	return fitWithinBounds(placement, opts.terminalSize.Columns, opts.terminalSize.Rows, opts.terminalSize, imageWidth, imageHeight)
+}
+
+func fitWithinBounds(base kitty.Placement, maxColumns int, maxRows int, size TerminalSize, imageWidth int, imageHeight int) kitty.Placement {
+	placement := kitty.Placement{NoCursorMove: base.NoCursorMove}
+	if maxColumns <= 0 && maxRows <= 0 {
+		return placement
+	}
+	if maxColumns <= 0 {
+		placement.Rows = maxRows
+		return placement
+	}
+	if maxRows <= 0 {
+		placement.Columns = maxColumns
+		return placement
+	}
+
+	rowsForFullWidth := rowsForColumns(maxColumns, size, imageWidth, imageHeight)
+	if rowsForFullWidth <= maxRows {
+		placement.Columns = maxColumns
+		return placement
+	}
+
+	placement.Rows = maxRows
+	return placement
+}
+
+func rowsForColumns(columns int, size TerminalSize, imageWidth int, imageHeight int) int {
+	cellWidth, cellHeight := cellPixelSize(size)
+	rows := (float64(columns) * cellWidth * float64(imageHeight)) / (cellHeight * float64(imageWidth))
+	if rows < 1 {
+		return 1
+	}
+	return int(math.Ceil(rows))
+}
+
+func writeCenterPadding(w io.Writer, opts renderOptions, placement kitty.Placement, imageWidth int, imageHeight int) error {
+	padding := centerPadding(opts, placement, imageWidth, imageHeight)
+	if padding <= 0 {
+		return nil
+	}
+	_, err := io.WriteString(w, strings.Repeat(" ", padding))
+	return err
+}
+
+func centerPadding(opts renderOptions, placement kitty.Placement, imageWidth int, imageHeight int) int {
+	if !opts.center || !opts.hasTerminalSize || opts.terminalSize.Columns <= 0 {
+		return 0
+	}
+
+	displayColumns := placementDisplayColumns(placement, opts.terminalSize, imageWidth, imageHeight)
+	if displayColumns <= 0 || displayColumns >= opts.terminalSize.Columns {
+		return 0
+	}
+
+	return (opts.terminalSize.Columns - displayColumns) / 2
+}
+
+func placementDisplayColumns(placement kitty.Placement, size TerminalSize, imageWidth int, imageHeight int) int {
+	if placement.Columns > 0 {
+		return placement.Columns
+	}
+	if placement.Rows > 0 && imageWidth > 0 && imageHeight > 0 {
+		return columnsForRows(placement.Rows, size, imageWidth, imageHeight)
+	}
+	return 0
+}
+
+func columnsForRows(rows int, size TerminalSize, imageWidth int, imageHeight int) int {
+	cellWidth, cellHeight := cellPixelSize(size)
+	columns := (float64(rows) * cellHeight * float64(imageWidth)) / (cellWidth * float64(imageHeight))
+	if columns < 1 {
+		return 1
+	}
+	return int(math.Ceil(columns))
+}
+
+func cellPixelSize(size TerminalSize) (float64, float64) {
+	if size.Columns > 0 && size.Rows > 0 && size.PixelWidth > 0 && size.PixelHeight > 0 {
+		return float64(size.PixelWidth) / float64(size.Columns), float64(size.PixelHeight) / float64(size.Rows)
+	}
+	return 1, 1
+}
+
+func decodeOptionsFromEnv() (imgdecode.Options, error) {
+	var opts imgdecode.Options
+
+	maxBytes, err := envPositiveInt64(envMaxBytes)
+	if err != nil {
+		return imgdecode.Options{}, err
+	}
+	if maxBytes > 0 {
+		opts.MaxBytes = maxBytes
+	}
+
+	maxPixels, err := envPositiveInt64(envMaxPixels)
+	if err != nil {
+		return imgdecode.Options{}, err
+	}
+	if maxPixels > 0 {
+		opts.MaxPixels = maxPixels
+	}
+
+	return opts, nil
+}
+
+func envBool(name string) (bool, error) {
+	value, ok := os.LookupEnv(name)
+	if !ok || value == "" {
+		return false, nil
+	}
+
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean value", name)
+	}
+	return parsed, nil
+}
+
+func envPositiveInt64(name string) (int64, error) {
+	value, ok := os.LookupEnv(name)
+	if !ok || value == "" {
+		return 0, nil
+	}
+
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || parsed <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return parsed, nil
+}
+
+func normalizeBoolFlagArgs(args []string, names ...string) []string {
+	if len(args) < 2 {
+		return args
+	}
+
+	boolFlags := make(map[string]struct{}, len(names)*2)
+	for _, name := range names {
+		boolFlags["-"+name] = struct{}{}
+		boolFlags["--"+name] = struct{}{}
+	}
+
+	normalized := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			normalized = append(normalized, args[i:]...)
+			break
+		}
+		if _, ok := boolFlags[arg]; ok && i+1 < len(args) {
+			if _, err := strconv.ParseBool(args[i+1]); err == nil {
+				normalized = append(normalized, arg+"="+args[i+1])
+				i++
+				continue
+			}
+		}
+		normalized = append(normalized, arg)
+	}
+
+	return normalized
+}

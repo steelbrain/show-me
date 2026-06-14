@@ -1,0 +1,6 @@
+/show-me
+/show-me.exe
+/main
+/dist/
+*.test
+coverage.out

@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            goos: linux
+            goarch: amd64
+            ext: ''
+          - platform: linux-arm64
+            goos: linux
+            goarch: arm64
+            ext: ''
+          - platform: macos-amd64
+            goos: darwin
+            goarch: amd64
+            ext: ''
+          - platform: macos-arm64
+            goos: darwin
+            goarch: arm64
+            ext: ''
+          - platform: windows-amd64
+            goos: windows
+            goarch: amd64
+            ext: '.exe'
+          - platform: windows-arm64
+            goos: windows
+            goarch: arm64
+            ext: '.exe'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build binary
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          go build -trimpath -ldflags="-s -w" \
+            -o show-me${{ matrix.ext }} ./cmd/show-me
+
+      - name: Package archive
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist staging
+          cp "show-me${EXT}" staging/
+          cp README.md CHANGELOG.md staging/
+          archive="${PLATFORM}-show-me.zip"
+          (cd staging && zip -r "../dist/${archive}" .)
+          (cd dist && sha256sum "${archive}" > "${archive}.sha256")
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: show-me-${{ matrix.platform }}
+          path: |
+            dist/${{ matrix.platform }}-show-me.zip
+            dist/${{ matrix.platform }}-show-me.zip.sha256
+          retention-days: 30
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: show-me-*
+          merge-multiple: true
+
+      - name: Aggregate checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          cat *.sha256 > SHA256SUMS
+          rm *.sha256
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*-show-me.zip
+            dist/SHA256SUMS
+          generate_release_notes: true
+          fail_on_unmatched_files: true

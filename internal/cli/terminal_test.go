@@ -1,0 +1,52 @@
+package cli
+
+import "testing"
+
+func TestTerminalEnvironmentSupportsKittyGraphics(t *testing.T) {
+	clearTerminalEnvironment(t)
+
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "kitty window", key: "KITTY_WINDOW_ID", value: "1"},
+		{name: "wezterm executable", key: "WEZTERM_EXECUTABLE", value: "/usr/bin/wezterm"},
+		{name: "ghostty resources", key: "GHOSTTY_RESOURCES_DIR", value: "/Applications/Ghostty.app/Contents/Resources"},
+		{name: "term program", key: "TERM_PROGRAM", value: "WezTerm"},
+		{name: "term", key: "TERM", value: "xterm-kitty"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearTerminalEnvironment(t)
+			t.Setenv(tt.key, tt.value)
+			if !terminalEnvironmentSupportsKittyGraphics() {
+				t.Fatalf("expected %s=%q to report Kitty graphics support", tt.key, tt.value)
+			}
+		})
+	}
+}
+
+func TestTerminalEnvironmentDoesNotReportUnknownTerminal(t *testing.T) {
+	clearTerminalEnvironment(t)
+	t.Setenv("TERM", "xterm-256color")
+
+	if terminalEnvironmentSupportsKittyGraphics() {
+		t.Fatal("unexpected Kitty graphics support from generic TERM")
+	}
+}
+
+func clearTerminalEnvironment(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"KITTY_WINDOW_ID",
+		"WEZTERM_EXECUTABLE",
+		"GHOSTTY_RESOURCES_DIR",
+		"GHOSTTY_BIN_DIR",
+		"TERM_PROGRAM",
+		"TERM",
+	} {
+		t.Setenv(key, "")
+	}
+}

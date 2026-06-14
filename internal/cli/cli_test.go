@@ -1,0 +1,453 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	os.Unsetenv(envForce)
+	os.Unsetenv(envMaxBytes)
+	os.Unsetenv(envMaxPixels)
+	os.Exit(m.Run())
+}
+
+func TestRunHelp(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--help"}, strings.NewReader(""), &stdout, &stderr, fakeTerminal{})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "show-me [flags]") {
+		t.Fatalf("help output missing usage: %q", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "-w, --width int") {
+		t.Fatalf("help output missing aligned width flag: %q", stdout.String())
+	}
+	for _, want := range []string{envForce, envMaxBytes, envMaxPixels} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("help output missing %s: %q", want, stdout.String())
+		}
+	}
+	for _, want := range []string{"--center", "--no-center"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("help output missing %s: %q", want, stdout.String())
+		}
+	}
+	for _, removed := range []string{"--protocol", "--max-bytes", "--max-pixels"} {
+		if strings.Contains(stdout.String(), removed) {
+			t.Fatalf("help output still contains removed flag %s: %q", removed, stdout.String())
+		}
+	}
+}
+
+func TestRunListFormats(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--list-formats"}, strings.NewReader(""), &stdout, &stderr, fakeTerminal{})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "webp") || !strings.Contains(stdout.String(), "ppm") {
+		t.Fatalf("format list missing expected formats: %q", stdout.String())
+	}
+}
+
+func TestRunRejectsMissingPath(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run(nil, strings.NewReader(""), &stdout, &stderr, fakeTerminal{terminal: true})
+
+	if err == nil {
+		t.Fatal("expected missing path error")
+	}
+	if !strings.Contains(err.Error(), "image path") {
+		t.Fatalf("expected image path error, got %v", err)
+	}
+}
+
+func TestRunRejectsNonTerminalWithoutForce(t *testing.T) {
+	t.Setenv(envForce, "false")
+
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{})
+
+	if err == nil {
+		t.Fatal("expected non-terminal error")
+	}
+	if !strings.Contains(err.Error(), "stdout is not a terminal") {
+		t.Fatalf("expected non-terminal error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "--force") || !strings.Contains(err.Error(), envForce) {
+		t.Fatalf("expected force guidance, got %v", err)
+	}
+}
+
+func TestRunRejectsUnsupportedTerminalWithoutForce(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{
+		terminal:          true,
+		kittySupportKnown: true,
+		kittySupported:    false,
+	})
+
+	if err == nil {
+		t.Fatal("expected Kitty support error")
+	}
+	if !strings.Contains(err.Error(), "Kitty graphics support") {
+		t.Fatalf("expected Kitty support error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "--force") || !strings.Contains(err.Error(), envForce) {
+		t.Fatalf("expected force guidance, got %v", err)
+	}
+}
+
+func TestRunRejectsTerminalProbeErrorWithoutForce(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{
+		terminal:        true,
+		kittySupportErr: errFakeProbe,
+	})
+
+	if err == nil {
+		t.Fatal("expected Kitty support probe error")
+	}
+	if !strings.Contains(err.Error(), "could not detect Kitty graphics support") {
+		t.Fatalf("expected Kitty support detection error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "--force") || !strings.Contains(err.Error(), envForce) {
+		t.Fatalf("expected force guidance, got %v", err)
+	}
+}
+
+func TestRunUsesForceEnv(t *testing.T) {
+	t.Setenv(envForce, "true")
+
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--fit=false", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d;") {
+		t.Fatalf("output missing Kitty prefix: %q", stdout.String())
+	}
+}
+
+func TestRunRendersStdinWithForce(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "--fit=false", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	got := stdout.String()
+	if !strings.HasPrefix(got, "\x1b_Ga=T,f=100,t=d;") {
+		t.Fatalf("output missing Kitty prefix: %q", got)
+	}
+	if !strings.HasSuffix(got, "\x1b\\\n") {
+		t.Fatalf("output missing escape terminator and newline: %q", got)
+	}
+}
+
+func TestRunSupportsNoFitAlias(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "--no-fit", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d;") {
+		t.Fatalf("output should not include automatic fit placement: %q", stdout.String())
+	}
+}
+
+func TestRunSupportsSeparatedBoolFitValue(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "--fit", "false", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d;") {
+		t.Fatalf("output should not include automatic fit placement: %q", stdout.String())
+	}
+}
+
+func TestRunSupportsSeparatedBoolFitNumericValue(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "--fit", "0", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d;") {
+		t.Fatalf("output should not include automatic fit placement: %q", stdout.String())
+	}
+}
+
+func TestRunCentersExplicitWidthByDefault(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "--width=10", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{
+		columns: 20,
+		rows:    10,
+	})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "     \x1b_Ga=T,f=100,t=d,c=10;") {
+		t.Fatalf("output missing centered width placement: %q", stdout.String())
+	}
+}
+
+func TestRunSupportsNoCenterAlias(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "--no-center", "--width=10", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{
+		columns: 20,
+		rows:    10,
+	})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d,c=10;") {
+		t.Fatalf("output should not include center padding: %q", stdout.String())
+	}
+}
+
+func TestRunSupportsSeparatedBoolCenterValue(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "--center", "false", "--width=10", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{
+		columns: 20,
+		rows:    10,
+	})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d,c=10;") {
+		t.Fatalf("output should not include center padding: %q", stdout.String())
+	}
+}
+
+func TestRunSupportsSeparatedBoolCenterUppercaseValue(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "--center", "False", "--width=10", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{
+		columns: 20,
+		rows:    10,
+	})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d,c=10;") {
+		t.Fatalf("output should not include center padding: %q", stdout.String())
+	}
+}
+
+func TestRunAppliesBackground(t *testing.T) {
+	var input bytes.Buffer
+	src := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	src.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 128})
+	if err := png.Encode(&input, src); err != nil {
+		t.Fatalf("encode fixture: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := Run([]string{"--force", "--fit=false", "--background=white", "-"}, &input, &stdout, &stderr, fakeTerminal{})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	got := decodeKittyPixel(t, stdout.String())
+	if got.A != 255 {
+		t.Fatalf("alpha = %d, want 255", got.A)
+	}
+	if got.R != 255 || got.G < 126 || got.G > 127 || got.B < 126 || got.B > 127 {
+		t.Fatalf("pixel = %#v, want red composited over white", got)
+	}
+}
+
+func TestRunRejectsInvalidBackground(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "--background=not-a-color", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{})
+
+	if err == nil {
+		t.Fatal("expected background error")
+	}
+	if !strings.Contains(err.Error(), "invalid background") {
+		t.Fatalf("expected invalid background error, got %v", err)
+	}
+}
+
+func TestRunFitsToTerminalWidth(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{
+		terminal:    true,
+		columns:     42,
+		rows:        24,
+		pixelWidth:  420,
+		pixelHeight: 480,
+	})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d,c=42;") {
+		t.Fatalf("output missing terminal width placement: %q", stdout.String())
+	}
+}
+
+func TestRunFitsTallImageToTerminalHeight(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"-"}, strings.NewReader(ppm1x4), &stdout, &stderr, fakeTerminal{
+		terminal: true,
+		columns:  80,
+		rows:     20,
+	})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), strings.Repeat(" ", 37)+"\x1b_Ga=T,f=100,t=d,r=20;") {
+		t.Fatalf("output missing terminal height placement: %q", stdout.String())
+	}
+}
+
+func TestRunFitsWithinExplicitBounds(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "--width=80", "--height=20", "-"}, strings.NewReader(ppm1x4), &stdout, &stderr, fakeTerminal{})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d,r=20;") {
+		t.Fatalf("output missing bounded height placement: %q", stdout.String())
+	}
+}
+
+func TestRunRejectsPixelLimitFromEnv(t *testing.T) {
+	t.Setenv(envMaxPixels, "3")
+
+	var stdout, stderr bytes.Buffer
+
+	err := Run(
+		[]string{"--force", "-"},
+		strings.NewReader("P3\n2 2\n255\n0 0 0 0 0 0 0 0 0 0 0 0\n"),
+		&stdout,
+		&stderr,
+		fakeTerminal{},
+	)
+
+	if err == nil {
+		t.Fatal("expected pixel limit error")
+	}
+	if !strings.Contains(err.Error(), "over limit") {
+		t.Fatalf("expected pixel limit error, got %v", err)
+	}
+}
+
+func TestRunRejectsInvalidEnv(t *testing.T) {
+	t.Setenv(envMaxBytes, "nope")
+
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{})
+
+	if err == nil {
+		t.Fatal("expected env error")
+	}
+	if !strings.Contains(err.Error(), envMaxBytes) {
+		t.Fatalf("expected %s error, got %v", envMaxBytes, err)
+	}
+}
+
+type fakeTerminal struct {
+	terminal          bool
+	columns           int
+	rows              int
+	pixelWidth        int
+	pixelHeight       int
+	kittySupportKnown bool
+	kittySupported    bool
+	kittySupportErr   error
+}
+
+func (t fakeTerminal) IsTerminal() bool {
+	return t.terminal
+}
+
+func (t fakeTerminal) Size() (TerminalSize, bool) {
+	if t.columns == 0 || t.rows == 0 {
+		return TerminalSize{}, false
+	}
+	return TerminalSize{
+		Columns:     t.columns,
+		Rows:        t.rows,
+		PixelWidth:  t.pixelWidth,
+		PixelHeight: t.pixelHeight,
+	}, true
+}
+
+func (t fakeTerminal) SupportsKittyGraphics() (bool, error) {
+	if t.kittySupportErr != nil {
+		return false, t.kittySupportErr
+	}
+	if t.kittySupportKnown {
+		return t.kittySupported, nil
+	}
+	return t.terminal, nil
+}
+
+const ppm1x1 = "P3\n1 1\n255\n255 0 0\n"
+
+const ppm1x4 = "P3\n1 4\n255\n255 0 0\n0 255 0\n0 0 255\n255 255 255\n"
+
+var errFakeProbe = errors.New("probe failed")
+
+func decodeKittyPixel(t *testing.T, output string) color.NRGBA {
+	t.Helper()
+
+	payloadStart := strings.Index(output, ";")
+	payloadEnd := strings.Index(output, "\x1b\\")
+	if payloadStart < 0 || payloadEnd < 0 || payloadEnd <= payloadStart {
+		t.Fatalf("invalid Kitty output: %q", output)
+	}
+
+	pngBytes, err := base64.StdEncoding.DecodeString(output[payloadStart+1 : payloadEnd])
+	if err != nil {
+		t.Fatalf("decode Kitty payload: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatalf("decode PNG payload: %v", err)
+	}
+	return color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA)
+}
