@@ -90,7 +90,8 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 		fmt.Fprint(stderr, usage)
 	}
 
-	if err := flags.Parse(normalizeBoolFlagArgs(args, "fit", "center")); err != nil {
+	paths, err := parseArgs(flags, normalizeBoolFlagArgs(args, "fit", "center"))
+	if err != nil {
 		return err
 	}
 	if noFit {
@@ -124,11 +125,11 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 		return err
 	}
 	decodeOpts.Background = parsedBackground
-	if flags.NArg() == 0 {
+	if len(paths) == 0 {
 		return errors.New("at least one image path is required")
 	}
 	stdinPaths := 0
-	for _, path := range flags.Args() {
+	for _, path := range paths {
 		if path == "-" {
 			stdinPaths++
 		}
@@ -159,7 +160,9 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 	}
 	terminalSize, hasTerminalSize := terminal.Size()
 
-	for _, path := range flags.Args() {
+	// A bad input does not stop the ones after it. Failing to write does.
+	var failed []error
+	for _, path := range paths {
 		renderOpts := renderOptions{
 			decode:          decodeOpts,
 			placement:       basePlacement,
@@ -170,6 +173,11 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 			hasTerminalSize: hasTerminalSize,
 		}
 		if err := renderPath(path, stdin, stdout, renderOpts); err != nil {
+			var badInput *inputError
+			if errors.As(err, &badInput) {
+				failed = append(failed, err)
+				continue
+			}
 			return err
 		}
 		if !noNewline {
@@ -179,7 +187,24 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 		}
 	}
 
-	return nil
+	return errors.Join(failed...)
+}
+
+// parseArgs parses flags placed before, between, or after image paths and
+// returns the paths. Everything after "--" is a path.
+func parseArgs(flags *flag.FlagSet, args []string) ([]string, error) {
+	var paths []string
+	for {
+		if err := flags.Parse(args); err != nil {
+			return nil, err
+		}
+		parsed := len(args) - flags.NArg()
+		if flags.NArg() == 0 || parsed > 0 && args[parsed-1] == "--" {
+			return append(paths, flags.Args()...), nil
+		}
+		paths = append(paths, flags.Arg(0))
+		args = flags.Args()[1:]
+	}
 }
 
 type renderOptions struct {
@@ -199,7 +224,7 @@ func renderPath(path string, stdin io.Reader, stdout io.Writer, opts renderOptio
 
 	file, err := os.Open(path)
 	if err != nil {
-		return inputError(path, err)
+		return newInputError(path, err)
 	}
 	defer file.Close()
 
@@ -212,7 +237,7 @@ func renderReader(label string, r io.Reader, stdout io.Writer, opts renderOption
 	}
 	result, err := imgdecode.DecodeToPNG(r, opts.decode)
 	if err != nil {
-		return inputError(label, err)
+		return newInputError(label, err)
 	}
 	placement := resolvePlacement(opts, result.Width, result.Height)
 
@@ -235,14 +260,24 @@ func renderReader(label string, r io.Reader, stdout io.Writer, opts renderOption
 	return nil
 }
 
-// inputError adds the input's name to err. File errors already contain the path,
-// so only their cause is kept.
-func inputError(label string, err error) error {
+// inputError reports an input that could not be read or decoded.
+type inputError struct {
+	label string
+	err   error
+}
+
+func (e *inputError) Error() string { return e.label + ": " + e.err.Error() }
+
+func (e *inputError) Unwrap() error { return e.err }
+
+// newInputError adds the input's name to err. File errors already contain the
+// path, so only their cause is kept.
+func newInputError(label string, err error) error {
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
 		err = pathErr.Err
 	}
-	return fmt.Errorf("%s: %w", label, err)
+	return &inputError{label: label, err: err}
 }
 
 func resolvePlacement(opts renderOptions, imageWidth int, imageHeight int) kitty.Placement {

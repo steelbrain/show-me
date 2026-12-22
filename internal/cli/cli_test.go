@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"flag"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -426,10 +428,10 @@ func TestRunNamesFileOnceInErrors(t *testing.T) {
 }
 
 func TestErrorTextEscapesControlCharacters(t *testing.T) {
-	got := ErrorText(errors.New("caf\u00e9 \x1b]0;x\a\n\x9b.png"))
+	got := errorText(errors.New("caf\u00e9 \x1b]0;x\a\n\x9b.png"))
 	want := "caf\u00e9 " + `\x1b]0;x\a\n\x9b.png`
 	if got != want {
-		t.Fatalf("ErrorText = %q, want %q", got, want)
+		t.Fatalf("errorText = %q, want %q", got, want)
 	}
 }
 
@@ -485,6 +487,82 @@ func TestRunShrinksImageToPlacement(t *testing.T) {
 		if got := decodeKittyImage(t, stdout.String()).Bounds(); got != image.Rect(0, 0, tt.width, tt.width/2) {
 			t.Fatalf("%v: sent %v, want width %d", tt.args, got, tt.width)
 		}
+	}
+}
+
+func TestRunContinuesAfterBadInput(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.ppm")
+	bad := filepath.Join(dir, "bad.png")
+	missing := filepath.Join(dir, "missing.png")
+	for path, data := range map[string]string{good: ppm1x1, bad: "not an image"} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", bad, good, missing, good}, strings.NewReader(""), &stdout, &stderr, fakeTerminal{})
+
+	if err == nil {
+		t.Fatal("expected an error for the bad inputs")
+	}
+	if got := strings.Count(stdout.String(), "\x1b_Ga=T"); got != 2 {
+		t.Fatalf("rendered %d images, want 2", got)
+	}
+	var printed bytes.Buffer
+	PrintError(&printed, err)
+	lines := strings.Split(strings.TrimSpace(printed.String()), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "show-me: "+errorText(errors.New(bad))) || !strings.HasPrefix(lines[1], "show-me: "+errorText(errors.New(missing))) {
+		t.Fatalf("unexpected error output: %q", printed.String())
+	}
+}
+
+func TestRunStopsWhenOutputFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "image.ppm")
+	if err := os.WriteFile(path, []byte(ppm1x1), 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	var stderr bytes.Buffer
+	var stdout failingWriter
+
+	err := Run([]string{"--force", path, path}, strings.NewReader(""), &stdout, &stderr, fakeTerminal{})
+
+	if !errors.Is(err, errFakeWrite) {
+		t.Fatalf("error = %v, want %v", err, errFakeWrite)
+	}
+	if stdout.calls != 1 {
+		t.Fatalf("wrote %d times after the first failure", stdout.calls-1)
+	}
+}
+
+func TestParseArgs(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		wantPaths []string
+		wantWidth int
+	}{
+		{name: "before", args: []string{"--width", "4", "a", "b"}, wantPaths: []string{"a", "b"}, wantWidth: 4},
+		{name: "after", args: []string{"a", "b", "--width=4"}, wantPaths: []string{"a", "b"}, wantWidth: 4},
+		{name: "between", args: []string{"a", "--width", "4", "b"}, wantPaths: []string{"a", "b"}, wantWidth: 4},
+		{name: "stdin", args: []string{"-", "--width", "4"}, wantPaths: []string{"-"}, wantWidth: 4},
+		{name: "terminator", args: []string{"a", "--", "--width", "-"}, wantPaths: []string{"a", "--width", "-"}},
+		{name: "leading terminator", args: []string{"--", "--width"}, wantPaths: []string{"--width"}},
+		{name: "none"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flags := flag.NewFlagSet("test", flag.ContinueOnError)
+			width := flags.Int("width", 0, "")
+			paths, err := parseArgs(flags, tt.args)
+			if err != nil {
+				t.Fatalf("parseArgs returned error: %v", err)
+			}
+			if !slices.Equal(paths, tt.wantPaths) || *width != tt.wantWidth {
+				t.Fatalf("got %q with width %d, want %q with width %d", paths, *width, tt.wantPaths, tt.wantWidth)
+			}
+		})
 	}
 }
 
@@ -590,6 +668,15 @@ func (t fakeTerminal) SupportsKittyGraphics() (bool, error) {
 const ppm1x1 = "P3\n1 1\n255\n255 0 0\n"
 
 const ppm1x4 = "P3\n1 4\n255\n255 0 0\n0 255 0\n0 0 255\n255 255 255\n"
+
+var errFakeWrite = errors.New("write failed")
+
+type failingWriter struct{ calls int }
+
+func (w *failingWriter) Write([]byte) (int, error) {
+	w.calls++
+	return 0, errFakeWrite
+}
 
 var errFakeProbe = errors.New("probe failed")
 

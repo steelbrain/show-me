@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"os"
 
 	"github.com/steelbrain/show-me/internal/cli"
@@ -23,7 +22,7 @@ func run() int {
 	case errors.Is(err, cli.ErrInterrupted):
 		return 130 // What shells report for a command stopped by Ctrl-C.
 	default:
-		fmt.Fprintf(os.Stderr, "show-me: %s\n", cli.ErrorText(err))
+		cli.PrintError(os.Stderr, err)
 		return 1
 	}
 }

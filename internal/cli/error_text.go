@@ -2,14 +2,26 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-// ErrorText returns the message of err with control characters escaped. Messages
+// PrintError writes err to w, with one line for each input that failed.
+func PrintError(w io.Writer, err error) {
+	errs := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
+	}
+	for _, err := range errs {
+		fmt.Fprintf(w, "show-me: %s\n", errorText(err))
+	}
+}
+
+// errorText returns the message of err with control characters escaped. Messages
 // can contain file names, which could otherwise send commands to the terminal.
-func ErrorText(err error) string {
+func errorText(err error) string {
 	message := err.Error()
 	var out strings.Builder
 	for len(message) > 0 {
