@@ -207,6 +207,9 @@ func renderPath(path string, stdin io.Reader, stdout io.Writer, opts renderOptio
 }
 
 func renderReader(label string, r io.Reader, stdout io.Writer, opts renderOptions) error {
+	opts.decode.Resize = func(width int, height int) (int, int) {
+		return transferSize(resolvePlacement(opts, width, height), opts, width, height)
+	}
 	result, err := imgdecode.DecodeToPNG(r, opts.decode)
 	if err != nil {
 		return inputError(label, err)
@@ -264,6 +267,36 @@ func resolvePlacement(opts renderOptions, imageWidth int, imageHeight int) kitty
 		rows--
 	}
 	return fitWithinBounds(placement, opts.terminalSize.Columns, rows, opts.terminalSize, imageWidth, imageHeight)
+}
+
+// transferSize returns the pixel size to send for an image: the size of its
+// placement on screen when the terminal reports pixels, or else its full size.
+// Sending more pixels than the terminal shows only makes the transfer slower.
+func transferSize(placement kitty.Placement, opts renderOptions, imageWidth int, imageHeight int) (int, int) {
+	size := opts.terminalSize
+	if !opts.hasTerminalSize || size.Columns <= 0 || size.Rows <= 0 || size.PixelWidth <= 0 || size.PixelHeight <= 0 {
+		return imageWidth, imageHeight
+	}
+
+	cellWidth, cellHeight := cellPixelSize(size)
+	width, height := float64(imageWidth), float64(imageHeight)
+	scaleX, scaleY := 1.0, 1.0
+	if placement.Columns > 0 {
+		scaleX = min(1, float64(placement.Columns)*cellWidth/width)
+	}
+	if placement.Rows > 0 {
+		scaleY = min(1, float64(placement.Rows)*cellHeight/height)
+	}
+	// With only one bound the terminal keeps the aspect ratio, so scale both.
+	switch {
+	case placement.Rows <= 0:
+		scaleY = scaleX
+	case placement.Columns <= 0:
+		scaleX = scaleY
+	}
+	// Round down, because an extra pixel could spill into another row. The small
+	// addition keeps whole numbers whole despite floating-point error.
+	return int(width*scaleX + 1e-6), int(height*scaleY + 1e-6)
 }
 
 func fitWithinBounds(base kitty.Placement, maxColumns int, maxRows int, size TerminalSize, imageWidth int, imageHeight int) kitty.Placement {

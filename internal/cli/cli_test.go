@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/steelbrain/show-me/internal/kitty"
 )
 
 func TestMain(m *testing.M) {
@@ -428,6 +430,61 @@ func TestErrorTextEscapesControlCharacters(t *testing.T) {
 	want := "caf\u00e9 " + `\x1b]0;x\a\n\x9b.png`
 	if got != want {
 		t.Fatalf("ErrorText = %q, want %q", got, want)
+	}
+}
+
+func TestTransferSize(t *testing.T) {
+	// Cells are 10x20 pixels.
+	size := TerminalSize{Columns: 80, Rows: 24, PixelWidth: 800, PixelHeight: 480}
+	tests := []struct {
+		name       string
+		size       TerminalSize
+		placement  kitty.Placement
+		width      int
+		height     int
+		wantWidth  int
+		wantHeight int
+	}{
+		{name: "by columns", size: size, placement: kitty.Placement{Columns: 40}, width: 4000, height: 3000, wantWidth: 400, wantHeight: 300},
+		{name: "by rows", size: size, placement: kitty.Placement{Rows: 10}, width: 3000, height: 4000, wantWidth: 150, wantHeight: 200},
+		{name: "stretched", size: size, placement: kitty.Placement{Columns: 10, Rows: 10}, width: 4000, height: 150, wantWidth: 100, wantHeight: 150},
+		{name: "small image", size: size, placement: kitty.Placement{Columns: 80}, width: 30, height: 20, wantWidth: 30, wantHeight: 20},
+		{name: "no placement", size: size, width: 4000, height: 3000, wantWidth: 4000, wantHeight: 3000},
+		{name: "unknown pixels", size: TerminalSize{Columns: 80, Rows: 24}, placement: kitty.Placement{Columns: 40}, width: 4000, height: 3000, wantWidth: 4000, wantHeight: 3000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := renderOptions{terminalSize: tt.size, hasTerminalSize: true}
+			width, height := transferSize(tt.placement, opts, tt.width, tt.height)
+			if width != tt.wantWidth || height != tt.wantHeight {
+				t.Fatalf("size = %dx%d, want %dx%d", width, height, tt.wantWidth, tt.wantHeight)
+			}
+		})
+	}
+}
+
+func TestRunShrinksImageToPlacement(t *testing.T) {
+	var input bytes.Buffer
+	if err := png.Encode(&input, image.NewGray(image.Rect(0, 0, 1000, 500))); err != nil {
+		t.Fatalf("encode fixture: %v", err)
+	}
+	for _, tt := range []struct {
+		args  []string
+		width int
+	}{
+		{args: []string{"--width=10", "--no-center", "-"}, width: 100},
+		{args: []string{"--no-fit", "-"}, width: 1000},
+	} {
+		var stdout, stderr bytes.Buffer
+		err := Run(tt.args, bytes.NewReader(input.Bytes()), &stdout, &stderr, fakeTerminal{
+			terminal: true, columns: 80, rows: 24, pixelWidth: 800, pixelHeight: 480,
+		})
+		if err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+		if got := decodeKittyImage(t, stdout.String()).Bounds(); got != image.Rect(0, 0, tt.width, tt.width/2) {
+			t.Fatalf("%v: sent %v, want width %d", tt.args, got, tt.width)
+		}
 	}
 }
 

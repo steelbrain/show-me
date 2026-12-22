@@ -36,6 +36,9 @@ type Options struct {
 	MaxBytes   int64
 	MaxPixels  int64
 	Background Background
+	// Resize picks the size to send for an image of the given size. The image is
+	// only ever made smaller. Nil keeps the full size.
+	Resize func(width int, height int) (int, int)
 }
 
 // Background describes an optional color to composite behind transparent input.
@@ -44,7 +47,8 @@ type Background struct {
 	Color   color.NRGBA
 }
 
-// Result is a decoded image normalized to PNG for terminal transfer.
+// Result is a decoded image normalized to PNG for terminal transfer. Width and
+// Height are its size before any resizing.
 type Result struct {
 	PNG    []byte
 	Format string
@@ -77,12 +81,20 @@ func DecodeToPNG(r io.Reader, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
+	if opts.Resize != nil {
+		toWidth, toHeight := opts.Resize(width, height)
+		toWidth = min(max(toWidth, 1), width)
+		toHeight = min(max(toHeight, 1), height)
+		if toWidth < width || toHeight < height {
+			img = shrink(img, toWidth, toHeight)
+		}
+	}
 	if opts.Background.Enabled {
 		img = flattenBackground(img, opts.Background.Color)
 	}
 
 	var out bytes.Buffer
-	if err := png.Encode(&out, img); err != nil {
+	if err := encodePNG(&out, img); err != nil {
 		return Result{}, fmt.Errorf("encode PNG: %w", err)
 	}
 
@@ -92,6 +104,21 @@ func DecodeToPNG(r io.Reader, opts Options) (Result, error) {
 		Width:  width,
 		Height: height,
 	}, nil
+}
+
+// encodePNG favors speed over size: the output is sent once and not stored, and
+// default compression takes several times longer on large photos.
+func encodePNG(w io.Writer, img image.Image) error {
+	switch img.(type) {
+	case *image.YCbCr, *image.CMYK:
+		// The PNG encoder reads these through a slow per-pixel interface.
+		bounds := img.Bounds()
+		rgba := image.NewRGBA(bounds)
+		draw.Draw(rgba, bounds, img, bounds.Min, draw.Src)
+		img = rgba
+	}
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	return encoder.Encode(w, img)
 }
 
 // ParseBackground parses a background color name or hex value.
