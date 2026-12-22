@@ -1,6 +1,7 @@
 package kitty
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -21,10 +22,16 @@ type Placement struct {
 }
 
 // WritePNG writes a Kitty graphics protocol command that transmits and displays
-// PNG data at the current cursor position.
-func WritePNG(w io.Writer, pngData []byte, placement Placement) error {
+// PNG data at the current cursor position. When ctx is done it stops between
+// chunks, ends the transfer so the terminal accepts normal text and other images
+// again, and returns the context's error.
+func WritePNG(ctx context.Context, w io.Writer, pngData []byte, placement Placement) error {
 	if len(pngData) == 0 {
 		return errors.New("png payload is empty")
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	encoded := base64.StdEncoding.EncodeToString(pngData)
@@ -41,6 +48,13 @@ func WritePNG(w io.Writer, pngData []byte, placement Placement) error {
 			control = firstControl(placement, true)
 		}
 		if _, err := writeChunk(w, control, encoded[offset:end]); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil && more {
+			// Ctrl-C can discard part of a chunk the terminal has not read yet,
+			// so close that sequence before sending an empty last chunk.
+			_, _ = io.WriteString(w, escapeEnd)
+			_, _ = writeChunk(w, "m=0", "")
 			return err
 		}
 	}

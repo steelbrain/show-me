@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -335,7 +336,7 @@ func TestRunFitsTallImageToTerminalHeight(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run returned error: %v", err)
 	}
-	if !strings.HasPrefix(stdout.String(), strings.Repeat(" ", 37)+"\x1b_Ga=T,f=100,t=d,r=20;") {
+	if !strings.HasPrefix(stdout.String(), strings.Repeat(" ", 35)+"\x1b_Ga=T,f=100,t=d,r=19;") {
 		t.Fatalf("output missing terminal height placement: %q", stdout.String())
 	}
 }
@@ -350,6 +351,109 @@ func TestRunFitsWithinExplicitBounds(t *testing.T) {
 	}
 	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d,r=20;") {
 		t.Fatalf("output missing bounded height placement: %q", stdout.String())
+	}
+}
+
+func TestRunKeepsWideImageInsideTerminalWithoutPixelSize(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	// With 1:2 cells, a 7:2 image needs 12 rows at the full width of 80 columns.
+	// Fitting it to the height of 20 rows instead would need 140 columns.
+	err := Run([]string{"-"}, strings.NewReader("P1\n7 2\n0000000 0000000\n"), &stdout, &stderr, fakeTerminal{
+		terminal: true,
+		columns:  80,
+		rows:     20,
+	})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d,c=80;") {
+		t.Fatalf("output missing terminal width placement: %q", stdout.String())
+	}
+}
+
+func TestRunUsesFullTerminalHeightWithoutNewline(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--no-newline", "--no-center", "-"}, strings.NewReader(ppm1x4), &stdout, &stderr, fakeTerminal{
+		terminal: true,
+		columns:  80,
+		rows:     20,
+	})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if !strings.HasPrefix(stdout.String(), "\x1b_Ga=T,f=100,t=d,r=20;") {
+		t.Fatalf("output missing terminal height placement: %q", stdout.String())
+	}
+}
+
+func TestRunRendersFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "image.ppm")
+	if err := os.WriteFile(path, []byte(ppm1x1), 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", path, path}, strings.NewReader(""), &stdout, &stderr, fakeTerminal{})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	if got := strings.Count(stdout.String(), "\x1b_Ga=T"); got != 2 {
+		t.Fatalf("rendered %d images, want 2", got)
+	}
+}
+
+func TestRunNamesFileOnceInErrors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.png")
+	for _, path := range []string{missing, t.TempDir()} {
+		var stdout, stderr bytes.Buffer
+
+		err := Run([]string{"--force", path}, strings.NewReader(""), &stdout, &stderr, fakeTerminal{})
+
+		if err == nil {
+			t.Fatalf("expected error for %s", path)
+		}
+		if got := strings.Count(err.Error(), path); got != 1 {
+			t.Fatalf("error names the file %d times: %v", got, err)
+		}
+	}
+}
+
+func TestErrorTextEscapesControlCharacters(t *testing.T) {
+	got := ErrorText(errors.New("caf\u00e9 \x1b]0;x\a\n\x9b.png"))
+	want := "caf\u00e9 " + `\x1b]0;x\a\n\x9b.png`
+	if got != want {
+		t.Fatalf("ErrorText = %q, want %q", got, want)
+	}
+}
+
+func TestRunRejectsRepeatedStdinBeforeWriting(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--force", "-", "-"}, strings.NewReader(ppm1x1), &stdout, &stderr, fakeTerminal{})
+
+	if err == nil || !strings.Contains(err.Error(), "only be used once") {
+		t.Fatalf("expected repeated stdin error, got %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("unexpected output before the error: %q", stdout.String())
+	}
+}
+
+func TestRunLeavesFlagErrorToCaller(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--nope"}, strings.NewReader(""), &stdout, &stderr, fakeTerminal{})
+
+	if err == nil || !strings.Contains(err.Error(), "-nope") {
+		t.Fatalf("expected unknown flag error, got %v", err)
+	}
+	if stderr.String() != usage {
+		t.Fatalf("stderr should hold only the usage text: %q", stderr.String())
 	}
 }
 
@@ -435,6 +539,12 @@ var errFakeProbe = errors.New("probe failed")
 func decodeKittyPixel(t *testing.T, output string) color.NRGBA {
 	t.Helper()
 
+	return color.NRGBAModel.Convert(decodeKittyImage(t, output).At(0, 0)).(color.NRGBA)
+}
+
+func decodeKittyImage(t *testing.T, output string) image.Image {
+	t.Helper()
+
 	payloadStart := strings.Index(output, ";")
 	payloadEnd := strings.Index(output, "\x1b\\")
 	if payloadStart < 0 || payloadEnd < 0 || payloadEnd <= payloadStart {
@@ -449,5 +559,5 @@ func decodeKittyPixel(t *testing.T, output string) color.NRGBA {
 	if err != nil {
 		t.Fatalf("decode PNG payload: %v", err)
 	}
-	return color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA)
+	return img
 }

@@ -1,14 +1,18 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/steelbrain/show-me/internal/imgdecode"
 	"github.com/steelbrain/show-me/internal/kitty"
@@ -43,10 +47,15 @@ const (
 	envMaxPixels = "SHOW_ME_MAX_PIXELS"
 )
 
+// ErrInterrupted reports that a signal stopped show-me while it was writing an
+// image. The output has been ended cleanly.
+var ErrInterrupted = errors.New("interrupted")
+
 // Run executes the show-me command.
 func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, terminal Terminal) error {
 	flags := flag.NewFlagSet("show-me", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	// The caller prints the returned error, so keep flag from printing it too.
+	flags.SetOutput(io.Discard)
 
 	var (
 		help         bool
@@ -118,6 +127,15 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 	if flags.NArg() == 0 {
 		return errors.New("at least one image path is required")
 	}
+	stdinPaths := 0
+	for _, path := range flags.Args() {
+		if path == "-" {
+			stdinPaths++
+		}
+	}
+	if stdinPaths > 1 {
+		return errors.New("stdin image path '-' can only be used once")
+	}
 	if terminal == nil {
 		terminal = noTerminal{}
 	}
@@ -141,19 +159,13 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 	}
 	terminalSize, hasTerminalSize := terminal.Size()
 
-	stdinUsed := false
 	for _, path := range flags.Args() {
-		if path == "-" {
-			if stdinUsed {
-				return errors.New("stdin image path '-' can only be used once")
-			}
-			stdinUsed = true
-		}
 		renderOpts := renderOptions{
 			decode:          decodeOpts,
 			placement:       basePlacement,
 			fit:             fit,
 			center:          center,
+			newline:         !noNewline,
 			terminalSize:    terminalSize,
 			hasTerminalSize: hasTerminalSize,
 		}
@@ -175,6 +187,7 @@ type renderOptions struct {
 	placement       kitty.Placement
 	fit             bool
 	center          bool
+	newline         bool
 	terminalSize    TerminalSize
 	hasTerminalSize bool
 }
@@ -186,7 +199,7 @@ func renderPath(path string, stdin io.Reader, stdout io.Writer, opts renderOptio
 
 	file, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return inputError(path, err)
 	}
 	defer file.Close()
 
@@ -196,16 +209,37 @@ func renderPath(path string, stdin io.Reader, stdout io.Writer, opts renderOptio
 func renderReader(label string, r io.Reader, stdout io.Writer, opts renderOptions) error {
 	result, err := imgdecode.DecodeToPNG(r, opts.decode)
 	if err != nil {
-		return fmt.Errorf("%s: %w", label, err)
+		return inputError(label, err)
 	}
 	placement := resolvePlacement(opts, result.Width, result.Height)
+
+	// Stopping in the middle of a transfer would leave the terminal waiting for
+	// the rest, so finish cleanly on the first signal. A second one stops show-me
+	// at once, in case the terminal no longer reads.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(ctx, stop)
+
 	if err := writeCenterPadding(stdout, opts, placement, result.Width, result.Height); err != nil {
 		return fmt.Errorf("%s: %w", label, err)
 	}
-	if err := kitty.WritePNG(stdout, result.PNG, placement); err != nil {
+	if err := kitty.WritePNG(ctx, stdout, result.PNG, placement); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return ErrInterrupted
+		}
 		return fmt.Errorf("%s: %w", label, err)
 	}
 	return nil
+}
+
+// inputError adds the input's name to err. File errors already contain the path,
+// so only their cause is kept.
+func inputError(label string, err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	return fmt.Errorf("%s: %w", label, err)
 }
 
 func resolvePlacement(opts renderOptions, imageWidth int, imageHeight int) kitty.Placement {
@@ -224,7 +258,12 @@ func resolvePlacement(opts renderOptions, imageWidth int, imageHeight int) kitty
 		return placement
 	}
 
-	return fitWithinBounds(placement, opts.terminalSize.Columns, opts.terminalSize.Rows, opts.terminalSize, imageWidth, imageHeight)
+	// The newline after a full-height image would scroll its top row away.
+	rows := opts.terminalSize.Rows
+	if opts.newline && rows > 1 {
+		rows--
+	}
+	return fitWithinBounds(placement, opts.terminalSize.Columns, rows, opts.terminalSize, imageWidth, imageHeight)
 }
 
 func fitWithinBounds(base kitty.Placement, maxColumns int, maxRows int, size TerminalSize, imageWidth int, imageHeight int) kitty.Placement {
@@ -301,11 +340,14 @@ func columnsForRows(rows int, size TerminalSize, imageWidth int, imageHeight int
 	return int(math.Ceil(columns))
 }
 
+// cellPixelSize returns the pixel size of one terminal cell. Terminals that do
+// not report pixels get a 1:2 cell, close to common fonts. Assuming square cells
+// would let images fitted by height run past the terminal width.
 func cellPixelSize(size TerminalSize) (float64, float64) {
 	if size.Columns > 0 && size.Rows > 0 && size.PixelWidth > 0 && size.PixelHeight > 0 {
 		return float64(size.PixelWidth) / float64(size.Columns), float64(size.PixelHeight) / float64(size.Rows)
 	}
-	return 1, 1
+	return 1, 2
 }
 
 func decodeOptionsFromEnv() (imgdecode.Options, error) {

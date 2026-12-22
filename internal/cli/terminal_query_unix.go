@@ -18,6 +18,7 @@ const (
 	kittySupportQueryID      = 31
 	kittySupportProbeTimeout = 2 * time.Second
 	maxKittySupportResponse  = 4096
+	maxSelectFD              = 1024
 )
 
 var errKittySupportProbeTimeout = errors.New("no response to Kitty graphics support probe")
@@ -99,63 +100,54 @@ func readKittySupportProbe(fd int, timeout time.Duration) (bool, bool, error) {
 			return supported, true, nil
 		}
 
-		now := time.Now()
-		if !deadline.After(now) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			// If graphics support was seen, stay in raw mode until the DA
 			// sentinel is consumed or the overall timeout expires. Restoring
 			// cooked mode earlier can echo delayed probe replies to the screen.
-			if state.supportSeen {
-				return true, true, nil
-			}
-			return false, false, nil
+			return state.supportSeen, state.supportSeen, nil
 		}
 
-		ready, err := waitForTerminalInput(fd, time.Until(deadline))
+		ready, err := waitForTerminalInput(fd, remaining)
 		if err != nil {
 			return false, false, err
 		}
 		if !ready {
-			if state.supportSeen {
-				return true, true, nil
-			}
 			continue
 		}
 
-		for {
-			n, err := unix.Read(fd, buffer)
-			if n > 0 {
-				state.append(buffer[:n])
-				if supported, done := state.result(); done {
-					return supported, true, nil
-				}
-				continue
-			}
-			if err == nil || errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
-				break
-			}
-			if errors.Is(err, unix.EINTR) {
-				continue
-			}
+		n, err := unix.Read(fd, buffer)
+		switch {
+		case n > 0:
+			state.append(buffer[:n])
+		case err == nil:
+			return false, false, fmt.Errorf("read terminal response: %w", io.ErrUnexpectedEOF)
+		case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EWOULDBLOCK), errors.Is(err, unix.EINTR):
+		default:
 			return false, false, fmt.Errorf("read terminal response: %w", err)
 		}
 	}
 }
 
+// waitForTerminalInput reports whether fd became readable within timeout. It
+// may return early without input, so callers must track their own deadline.
+//
+// This uses select because poll on macOS does not support /dev/tty: it returns
+// POLLNVAL immediately, even when input is waiting.
 func waitForTerminalInput(fd int, timeout time.Duration) (bool, error) {
-	timeoutMillis := int(timeout / time.Millisecond)
-	if timeout > 0 && timeoutMillis == 0 {
-		timeoutMillis = 1
+	if fd < 0 || fd >= maxSelectFD {
+		return false, fmt.Errorf("wait for terminal response: unsupported file descriptor %d", fd)
 	}
 
-	for {
-		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-		n, err := unix.Poll(fds, timeoutMillis)
-		if errors.Is(err, unix.EINTR) {
-			continue
-		}
-		if err != nil {
-			return false, fmt.Errorf("poll terminal response: %w", err)
-		}
-		return n > 0 && fds[0].Revents&unix.POLLIN != 0, nil
+	var readable unix.FdSet
+	readable.Set(fd)
+	timeval := unix.NsecToTimeval(timeout.Nanoseconds())
+	n, err := unix.Select(fd+1, &readable, nil, nil, &timeval)
+	if errors.Is(err, unix.EINTR) {
+		return false, nil
 	}
+	if err != nil {
+		return false, fmt.Errorf("wait for terminal response: %w", err)
+	}
+	return n > 0, nil
 }
