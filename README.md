@@ -19,7 +19,8 @@ curl -fsSL https://raw.githubusercontent.com/steelbrain/show-me/main/scripts/ins
 
 The installer verifies the download checksum and installs `show-me` to
 `~/.local/bin` by default. Set `SHOW_ME_INSTALL_DIR=/path/to/bin` to choose a
-different directory, or `SHOW_ME_FORCE=1` to reinstall over an existing binary.
+different directory, `SHOW_ME_VERSION=v1.0.0` to install a specific release, or
+`SHOW_ME_FORCE=1` to reinstall over an existing binary.
 
 With Go installed:
 
@@ -43,9 +44,12 @@ does not report Kitty graphics support. Use `--force` when intentionally piping
 or capturing output, or when the support probe is wrong for a Kitty-compatible
 terminal.
 
-Supported inputs: BMP, CUR, GIF, ICO, JPEG/JPG, PBM, PGM, PNG, PNM, PPM, TGA,
-TIFF/TIF, and WebP. All supported inputs are decoded locally, checked against
-byte and pixel limits, and re-encoded as PNG for terminal transfer.
+Supported inputs: BMP, CUR, GIF, HEIC/HEIF, ICO, JPEG/JPG, PBM, PGM, PNG, PNM,
+PPM, TGA, TIFF/TIF, and WebP. All supported inputs are decoded locally, checked
+against byte and pixel limits, and re-encoded as PNG for terminal transfer.
+HEIC, JPEG, and TIFF images are turned upright using their stored orientation.
+Animated GIFs show their first frame. Animated WebP and color-mapped TGA files
+are not supported.
 
 ## Options
 
@@ -66,10 +70,18 @@ show-me [flags] <image> [...]
     --no-cursor-move     ask the terminal not to move the cursor after placement
 ```
 
+Flags can come before or after image paths. Put `--` before file names that start
+with `-`. If one image cannot be read, the others are still shown and `show-me`
+exits with an error.
+
 With `--fit` enabled, `show-me` decodes each image before choosing placement. If
 no size is supplied, it fits within the current terminal while preserving the
 image aspect ratio. If both `--width` and `--height` are supplied, they are
 treated as maximum bounds unless `--no-fit` or `--fit=false` is set.
+
+When the terminal reports its size in pixels, images larger than their placement
+are shrunk to it before they are sent. Use `--no-fit` without a size to send the
+full resolution.
 
 Images are horizontally centered by default when terminal size and display width
 are known. Use `--no-center` or `--center=false` to render at the current cursor
@@ -112,4 +124,5 @@ make build
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Licenses of included software are in
+[THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
