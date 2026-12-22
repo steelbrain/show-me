@@ -11,14 +11,19 @@ import (
 )
 
 const (
-	headerSize       = 18
-	imageTypeRGB     = 2
-	imageTypeGray    = 3
-	imageTypeRLERGB  = 10
-	imageTypeRLEGray = 11
-	originRight      = 1 << 4
-	originTop        = 1 << 5
+	headerSize         = 18
+	imageTypeMapped    = 1
+	imageTypeRGB       = 2
+	imageTypeGray      = 3
+	imageTypeRLEMapped = 9
+	imageTypeRLERGB    = 10
+	imageTypeRLEGray   = 11
+	originRight        = 1 << 4
+	originTop          = 1 << 5
 )
+
+// ErrColorMapped reports a TGA image that stores palette indexes.
+var ErrColorMapped = errors.New("tga: color-mapped images are not supported")
 
 // DecodeConfig reads a TGA image header.
 func DecodeConfig(r io.Reader) (image.Config, error) {
@@ -76,6 +81,12 @@ func Is(data []byte) bool {
 	return err == nil
 }
 
+// IsColorMapped reports whether data starts with a color-mapped TGA header.
+func IsColorMapped(data []byte) bool {
+	return len(data) >= headerSize && data[1] == 1 &&
+		(data[2] == imageTypeMapped || data[2] == imageTypeRLEMapped)
+}
+
 type header struct {
 	width       int
 	height      int
@@ -93,7 +104,7 @@ func parseHeader(data []byte) (image.Config, header, error) {
 		return image.Config{}, header{}, io.ErrUnexpectedEOF
 	}
 	if data[1] != 0 {
-		return image.Config{}, header{}, errors.New("tga: color-mapped images are not supported")
+		return image.Config{}, header{}, ErrColorMapped
 	}
 
 	imageType := data[2]

@@ -44,8 +44,11 @@ func DecodeConfig(r io.Reader) (image.Config, string, error) {
 	return image.Config{}, "", errors.New("ico: no supported image entry")
 }
 
-// Decode reads an ICO or CUR image.
-func Decode(r io.Reader) (image.Image, string, error) {
+// Decode reads an ICO or CUR image. When check is not nil, it is called with the
+// dimensions of each entry before that entry is decoded, and an error from it
+// stops decoding. The entry decoded here can differ from the one DecodeConfig
+// reports, because an entry with a valid header can still have corrupt pixels.
+func Decode(r io.Reader, check func(image.Config) error) (image.Image, string, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, "", err
@@ -57,6 +60,15 @@ func Decode(r io.Reader) (image.Image, string, error) {
 	}
 
 	for _, entry := range entries {
+		cfg, err := decodeEntryConfig(entry.data)
+		if err != nil {
+			continue
+		}
+		if check != nil {
+			if err := check(cfg); err != nil {
+				return nil, "", err
+			}
+		}
 		img, err := decodeEntry(entry.data)
 		if err == nil {
 			return img, kind, nil
@@ -118,6 +130,10 @@ func parseDirectory(data []byte) (string, []directoryEntry, error) {
 			index:  index,
 			data:   data[offset : offset+size],
 		}
+		if kindValue == cursorType {
+			// Cursor directories store the hotspot where icons store the depth.
+			entry.bpp = payloadDepth(entry.data)
+		}
 		entries = append(entries, entry)
 	}
 	if len(entries) == 0 {
@@ -147,6 +163,16 @@ func iconDimension(value byte) int {
 		return 256
 	}
 	return int(value)
+}
+
+func payloadDepth(data []byte) int {
+	if isPNG(data) {
+		return 32
+	}
+	if len(data) < bitmapInfoSize {
+		return 0
+	}
+	return int(binary.LittleEndian.Uint16(data[14:16]))
 }
 
 func decodeEntryConfig(data []byte) (image.Config, error) {
@@ -303,7 +329,12 @@ func decodeDIB(data []byte) (image.Image, error) {
 		}
 	}
 
-	if cfg.bpp == 32 && !hasAlpha {
+	// A 32-bit image with an alpha channel ignores the 1-bit mask, which would
+	// otherwise cut off its partly transparent edges.
+	if cfg.bpp == 32 && hasAlpha {
+		return img, nil
+	}
+	if cfg.bpp == 32 {
 		fillAlpha(img, 0xff)
 	}
 	if cfg.hasMask {

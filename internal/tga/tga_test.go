@@ -180,3 +180,59 @@ func writeLE(out *bytes.Buffer, value any) {
 		panic(err)
 	}
 }
+
+func TestDecode16BitTGA(t *testing.T) {
+	tests := []struct {
+		name       string
+		descriptor byte
+		pixel      uint16
+		want       color.NRGBA
+	}{
+		{name: "opaque red", descriptor: originTop, pixel: 0x7c00, want: color.NRGBA{R: 255, A: 255}},
+		{name: "opaque green", descriptor: originTop | 1, pixel: 0x83e0, want: color.NRGBA{G: 255, A: 255}},
+		{name: "transparent blue", descriptor: originTop | 1, pixel: 0x001f, want: color.NRGBA{B: 255}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := binary.LittleEndian.AppendUint16(tgaHeader(1, 1, 16, imageTypeRGB, tt.descriptor), tt.pixel)
+			img, err := Decode(bytes.NewReader(input))
+			if err != nil {
+				t.Fatalf("Decode returned error: %v", err)
+			}
+			if got := img.At(0, 0); got != tt.want {
+				t.Fatalf("pixel = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDecodeRLERawPacketTGA(t *testing.T) {
+	input := append(tgaHeader(2, 1, 24, imageTypeRLERGB, originTop), 0x01, 0, 0, 255, 255, 0, 0)
+
+	img, err := Decode(bytes.NewReader(input))
+	if err != nil {
+		t.Fatalf("Decode returned error: %v", err)
+	}
+	if got := img.At(0, 0); got != (color.NRGBA{R: 255, A: 255}) {
+		t.Fatalf("pixel 0 = %#v, want red", got)
+	}
+	if got := img.At(1, 0); got != (color.NRGBA{B: 255, A: 255}) {
+		t.Fatalf("pixel 1 = %#v, want blue", got)
+	}
+}
+
+func TestDecodeRejectsBadRLETGA(t *testing.T) {
+	for name, packets := range map[string][]byte{
+		"missing packet":  {},
+		"truncated run":   {0x81, 0},
+		"truncated raw":   {0x01, 0, 0, 255},
+		"run past raster": {0x82, 0, 0, 255},
+	} {
+		t.Run(name, func(t *testing.T) {
+			input := append(tgaHeader(2, 1, 24, imageTypeRLERGB, originTop), packets...)
+			if _, err := Decode(bytes.NewReader(input)); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}

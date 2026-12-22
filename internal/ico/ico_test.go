@@ -3,6 +3,7 @@ package ico
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -23,7 +24,7 @@ func TestDecodePNGIcon(t *testing.T) {
 		t.Fatalf("config size = %dx%d, want 2x1", cfg.Width, cfg.Height)
 	}
 
-	img, kind, err := Decode(bytes.NewReader(input))
+	img, kind, err := Decode(bytes.NewReader(input), nil)
 	if err != nil {
 		t.Fatalf("Decode returned error: %v", err)
 	}
@@ -63,9 +64,9 @@ func TestDecodeChoosesLargestSupportedEntry(t *testing.T) {
 }
 
 func TestDecodeDIB32IconWithMask(t *testing.T) {
-	input := iconFile(t, iconType, dib32Fixture())
+	input := iconFile(t, iconType, dib32Fixture(0, 0))
 
-	img, _, err := Decode(bytes.NewReader(input))
+	img, _, err := Decode(bytes.NewReader(input), nil)
 	if err != nil {
 		t.Fatalf("Decode returned error: %v", err)
 	}
@@ -78,10 +79,56 @@ func TestDecodeDIB32IconWithMask(t *testing.T) {
 	}
 }
 
+func TestDecodeDIB32IconWithAlphaIgnoresMask(t *testing.T) {
+	input := iconFile(t, iconType, dib32Fixture(255, 128))
+
+	img, _, err := Decode(bytes.NewReader(input), nil)
+	if err != nil {
+		t.Fatalf("Decode returned error: %v", err)
+	}
+	if got := color.NRGBAModel.Convert(img.At(1, 0)); got != (color.NRGBA{G: 255, A: 128}) {
+		t.Fatalf("pixel 1 = %#v, want translucent green", got)
+	}
+}
+
+func TestDecodeChecksTheEntryItDecodes(t *testing.T) {
+	// The first entry has a valid header but no pixels, so Decode falls through
+	// to the second one.
+	broken := pngFixture(t, 1, 1)[:33]
+	input := iconFile(t, iconType, broken, pngFixture(t, 3, 3))
+	input[6], input[7] = 200, 200
+
+	errTooLarge := errors.New("too large")
+	_, _, err := Decode(bytes.NewReader(input), func(cfg image.Config) error {
+		if cfg.Width > 2 {
+			return errTooLarge
+		}
+		return nil
+	})
+	if !errors.Is(err, errTooLarge) {
+		t.Fatalf("error = %v, want %v", err, errTooLarge)
+	}
+}
+
+func TestDecodeCursorIgnoresHotspotWhenChoosingEntry(t *testing.T) {
+	input := iconFile(t, cursorType, dib24Fixture(), pngFixture(t, 1, 1))
+	// The directory holds the hotspot row here for cursors, not the bit depth.
+	binary.LittleEndian.PutUint16(input[fileHeaderSize+6:], 64)
+	binary.LittleEndian.PutUint16(input[fileHeaderSize+dirEntrySize+6:], 0)
+
+	img, _, err := Decode(bytes.NewReader(input), nil)
+	if err != nil {
+		t.Fatalf("Decode returned error: %v", err)
+	}
+	if got := color.NRGBAModel.Convert(img.At(0, 0)); got != (color.NRGBA{R: 255, A: 255}) {
+		t.Fatalf("pixel = %#v, want red from the 32-bit entry", got)
+	}
+}
+
 func TestDecodeDIB24Icon(t *testing.T) {
 	input := iconFile(t, iconType, dib24Fixture())
 
-	img, _, err := Decode(bytes.NewReader(input))
+	img, _, err := Decode(bytes.NewReader(input), nil)
 	if err != nil {
 		t.Fatalf("Decode returned error: %v", err)
 	}
@@ -91,7 +138,7 @@ func TestDecodeDIB24Icon(t *testing.T) {
 }
 
 func TestDecodeRejectsBadDirectory(t *testing.T) {
-	_, _, err := Decode(bytes.NewReader([]byte("nope")))
+	_, _, err := Decode(bytes.NewReader([]byte("nope")), nil)
 
 	if err == nil {
 		t.Fatal("expected error")
@@ -162,12 +209,12 @@ func pngFixture(t *testing.T, width int, height int) []byte {
 	return out.Bytes()
 }
 
-func dib32Fixture() []byte {
+func dib32Fixture(alpha0 byte, alpha1 byte) []byte {
 	var out bytes.Buffer
 	writeDIBHeader(&out, 2, 2, 32, 12)
 	out.Write([]byte{
-		0, 0, 255, 255,
-		0, 255, 0, 255,
+		0, 0, 255, alpha0,
+		0, 255, 0, alpha1,
 	})
 	out.Write([]byte{0b0100_0000, 0, 0, 0})
 	return out.Bytes()
@@ -204,5 +251,31 @@ func writeLE(t *testing.T, out *bytes.Buffer, value any) {
 			panic(err)
 		}
 		t.Fatalf("write fixture: %v", err)
+	}
+}
+
+func TestDecodePaletteIcon(t *testing.T) {
+	// One 3x1 row of palette indexes 1, 0, 1 with the last pixel masked out.
+	for bpp, pixels := range map[uint16][]byte{
+		1: {0b1010_0000, 0, 0, 0},
+		4: {0x10, 0x10, 0, 0},
+		8: {1, 0, 1, 0},
+	} {
+		var entry bytes.Buffer
+		writeDIBHeader(&entry, 3, 2, bpp, 8)
+		binary.LittleEndian.PutUint32(entry.Bytes()[32:], 2)
+		entry.Write([]byte{255, 0, 0, 0, 0, 0, 255, 0}) // Blue, red.
+		entry.Write(pixels)
+		entry.Write([]byte{0b0010_0000, 0, 0, 0})
+
+		img, _, err := Decode(bytes.NewReader(iconFile(t, iconType, entry.Bytes())), nil)
+		if err != nil {
+			t.Fatalf("%d bpp: Decode returned error: %v", bpp, err)
+		}
+		for x, want := range []color.NRGBA{{R: 255, A: 255}, {B: 255, A: 255}, {R: 255}} {
+			if got := img.At(x, 0); got != want {
+				t.Fatalf("%d bpp: pixel %d = %#v, want %#v", bpp, x, got, want)
+			}
+		}
 	}
 }

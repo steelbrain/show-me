@@ -80,7 +80,7 @@ func parseHeader(data []byte) (header, error) {
 		return header{}, err
 	}
 	if len(magic) != 2 || magic[0] != 'P' || magic[1] < '1' || magic[1] > '6' {
-		return header{}, fmt.Errorf("unsupported PNM magic %q", magic)
+		return header{}, fmt.Errorf("unsupported PNM magic %.32q", magic)
 	}
 
 	width, err := p.nextPositiveInt("width")
@@ -138,7 +138,7 @@ func (p *parser) nextPositiveInt(name string) (int, error) {
 
 	value, err := strconv.Atoi(token)
 	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("invalid PNM %s %q", name, token)
+		return 0, fmt.Errorf("invalid PNM %s %.32q", name, token)
 	}
 	return value, nil
 }
@@ -151,11 +151,29 @@ func (p *parser) nextSample(maxValue int) (int, error) {
 
 	value, err := strconv.Atoi(token)
 	if err != nil || value < 0 || value > maxValue {
-		return 0, fmt.Errorf("invalid PNM sample %q", token)
+		return 0, fmt.Errorf("invalid PNM sample %.32q", token)
 	}
 	return value, nil
 }
 
+// nextBit reads one plain PBM sample. Unlike other plain samples, these do not
+// need whitespace between them.
+func (p *parser) nextBit() (int, error) {
+	p.skipSpaceAndComments()
+	if p.pos >= len(p.data) {
+		return 0, io.ErrUnexpectedEOF
+	}
+
+	value := p.data[p.pos]
+	if value != '0' && value != '1' {
+		return 0, fmt.Errorf("invalid PNM sample %q", value)
+	}
+	p.pos++
+	return int(value - '0'), nil
+}
+
+// nextToken returns the next token of any length. Corrupt files can hold very
+// long ones, so error messages quote only a prefix.
 func (p *parser) nextToken() (string, error) {
 	p.skipSpaceAndComments()
 	if p.pos >= len(p.data) {
@@ -163,7 +181,7 @@ func (p *parser) nextToken() (string, error) {
 	}
 
 	start := p.pos
-	for p.pos < len(p.data) && !isSpace(p.data[p.pos]) {
+	for p.pos < len(p.data) && !isSpace(p.data[p.pos]) && p.data[p.pos] != '#' {
 		p.pos++
 	}
 	return string(p.data[start:p.pos]), nil
@@ -206,7 +224,7 @@ func decodeASCIIBitmap(data []byte, h header) (image.Image, error) {
 
 	for y := 0; y < h.height; y++ {
 		for x := 0; x < h.width; x++ {
-			sample, err := p.nextSample(1)
+			sample, err := p.nextBit()
 			if err != nil {
 				return nil, fmt.Errorf("missing PBM sample at (%d,%d): %w", x, y, err)
 			}
@@ -385,6 +403,8 @@ func bitmapValue(sample int) uint8 {
 }
 
 func scaleSample(sample int, maxValue int) uint8 {
+	// Raw rasters can hold samples above the declared maximum.
+	sample = min(sample, maxValue)
 	if maxValue == 255 {
 		return uint8(sample)
 	}

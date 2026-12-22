@@ -72,10 +72,11 @@ func DecodeToPNG(r io.Reader, opts Options) (Result, error) {
 		return Result{}, err
 	}
 
-	img, err := decodeImage(data)
+	img, err := decodeImage(data, cfg, format, opts.MaxPixels)
 	if err != nil {
 		return Result{}, err
 	}
+	width, height := img.Bounds().Dx(), img.Bounds().Dy()
 	if opts.Background.Enabled {
 		img = flattenBackground(img, opts.Background.Color)
 	}
@@ -88,8 +89,8 @@ func DecodeToPNG(r io.Reader, opts Options) (Result, error) {
 	return Result{
 		PNG:    out.Bytes(),
 		Format: format,
-		Width:  cfg.Width,
-		Height: cfg.Height,
+		Width:  width,
+		Height: height,
 	}, nil
 }
 
@@ -283,6 +284,9 @@ func decodeConfig(data []byte) (image.Config, string, error) {
 
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
+		if tga.IsColorMapped(data) {
+			return image.Config{}, "", tga.ErrColorMapped
+		}
 		return image.Config{}, "", err
 	}
 	return cfg, format, nil
@@ -307,7 +311,7 @@ func validateConfig(cfg image.Config, maxPixels int64) error {
 	return nil
 }
 
-func decodeImage(data []byte) (image.Image, error) {
+func decodeImage(data []byte, cfg image.Config, format string, maxPixels int64) (image.Image, error) {
 	if isPNM(data) {
 		img, err := pnm.Decode(bytes.NewReader(data))
 		if err != nil {
@@ -316,7 +320,19 @@ func decodeImage(data []byte) (image.Image, error) {
 		return img, nil
 	}
 	if ico.Is(data) {
-		img, _, err := ico.Decode(bytes.NewReader(data))
+		// Corrupt entries are skipped only after decoding, and many entries can
+		// point at the same data, so the limit covers all attempts together.
+		remaining := maxPixels
+		img, _, err := ico.Decode(bytes.NewReader(data), func(cfg image.Config) error {
+			if err := validateConfig(cfg, maxPixels); err != nil {
+				return err
+			}
+			remaining -= int64(cfg.Width) * int64(cfg.Height)
+			if remaining < 0 {
+				return fmt.Errorf("icon entries exceed the limit of %d pixels", maxPixels)
+			}
+			return nil
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -332,9 +348,35 @@ func decodeImage(data []byte) (image.Image, error) {
 
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
+		if isAnimatedWebP(data) {
+			return nil, errAnimatedWebP
+		}
 		return nil, err
 	}
-	return img, nil
+	switch format {
+	case "gif":
+		return expandToCanvas(img, cfg.Width, cfg.Height), nil
+	case "jpeg":
+		return applyOrientation(img, jpegOrientation(data)), nil
+	case "tiff":
+		return applyOrientation(img, exifOrientation(data)), nil
+	case "webp":
+		return convertWebP(img), nil
+	default:
+		return img, nil
+	}
+}
+
+// expandToCanvas places a GIF frame on its full canvas. A frame may cover only
+// part of the canvas, and the decoder returns just that part.
+func expandToCanvas(img image.Image, width int, height int) image.Image {
+	canvas := image.Rect(0, 0, width, height)
+	if img.Bounds() == canvas {
+		return img
+	}
+	dst := image.NewRGBA(canvas)
+	draw.Draw(dst, img.Bounds(), img, img.Bounds().Min, draw.Src)
+	return dst
 }
 
 func isPNM(data []byte) bool {

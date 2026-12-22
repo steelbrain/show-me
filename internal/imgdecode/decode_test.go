@@ -2,6 +2,7 @@ package imgdecode
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -76,6 +77,151 @@ func TestDecodeToPNGFromGIF(t *testing.T) {
 	assertPNGSize(t, result.PNG, 1, 1)
 	if result.Format != "gif" {
 		t.Fatalf("format = %q, want gif", result.Format)
+	}
+}
+
+func TestDecodeToPNGPlacesPartialGIFFrameOnCanvas(t *testing.T) {
+	frame := image.NewPaletted(image.Rect(2, 1, 4, 2), color.Palette{color.RGBA{R: 255, A: 255}})
+	var input bytes.Buffer
+	err := gif.EncodeAll(&input, &gif.GIF{
+		Image:  []*image.Paletted{frame},
+		Delay:  []int{0},
+		Config: image.Config{Width: 10, Height: 5},
+	})
+	if err != nil {
+		t.Fatalf("encode fixture: %v", err)
+	}
+
+	result, err := DecodeToPNG(&input, Options{})
+	if err != nil {
+		t.Fatalf("DecodeToPNG returned error: %v", err)
+	}
+	assertPNGSize(t, result.PNG, 10, 5)
+	if result.Width != 10 || result.Height != 5 {
+		t.Fatalf("size = %dx%d, want 10x5", result.Width, result.Height)
+	}
+	img, err := png.Decode(bytes.NewReader(result.PNG))
+	if err != nil {
+		t.Fatalf("decode output PNG: %v", err)
+	}
+	if got := color.NRGBAModel.Convert(img.At(2, 1)); got != (color.NRGBA{R: 255, A: 255}) {
+		t.Fatalf("frame pixel = %#v, want red", got)
+	}
+	if got := color.NRGBAModel.Convert(img.At(0, 0)); got != (color.NRGBA{}) {
+		t.Fatalf("canvas pixel = %#v, want transparent", got)
+	}
+}
+
+func TestDecodeToPNGAppliesPixelLimitToDecodedIconEntry(t *testing.T) {
+	encode := func(size int) []byte {
+		var out bytes.Buffer
+		if err := png.Encode(&out, image.NewGray(image.Rect(0, 0, size, size))); err != nil {
+			t.Fatalf("encode PNG fixture: %v", err)
+		}
+		return out.Bytes()
+	}
+	// The first entry passes the header check but has no pixels to decode.
+	broken, large := encode(1)[:33], encode(20)
+
+	var input bytes.Buffer
+	writeFixtureLE(t, &input, []uint16{0, 1, 2})
+	offset := uint32(6 + 2*16)
+	for i, entry := range [][]byte{broken, large} {
+		size := byte(32 >> i)
+		input.Write([]byte{size, size, 0, 0})
+		writeFixtureLE(t, &input, []uint16{1, 32})
+		writeFixtureLE(t, &input, []uint32{uint32(len(entry)), offset})
+		offset += uint32(len(entry))
+	}
+	input.Write(broken)
+	input.Write(large)
+
+	_, err := DecodeToPNG(&input, Options{MaxPixels: 100})
+	if err == nil || !strings.Contains(err.Error(), "over limit") {
+		t.Fatalf("expected pixel limit error, got %v", err)
+	}
+}
+
+func TestDecodeToPNGFromWebP(t *testing.T) {
+	tests := []struct {
+		name   string
+		data   string
+		width  int
+		height int
+		want   color.NRGBA
+	}{
+		{name: "lossless", width: 2, height: 1, want: color.NRGBA{R: 255, A: 255},
+			data: "UklGRhwAAABXRUJQVlA4TA8AAAAvAQAAAAcQ/Y/+ByKi/wEA"},
+		{name: "lossy", width: 16, height: 16, want: color.NRGBA{B: 255, A: 255},
+			data: "UklGRjoAAABXRUJQVlA4IC4AAACwAQCdASoQABAAAsBMJaACdAEO/gLsAP74Ryo/9tD//20P//bQ/6jvBskU5IAA"},
+		{name: "lossy with alpha", width: 16, height: 16, want: color.NRGBA{B: 255, A: 128},
+			data: "UklGRl4AAABXRUJQVlA4WAoAAAAQAAAADwAADwAAQUxQSAoAAAABB1DAiAhERP8DVlA4IC4AAACwAQCdASoQABAAAsBMJaACdAEO/gLsAP74Ryo/9tD//20P//bQ/6jvBskU5IAA"},
+	}
+	near := func(a uint8, b uint8) bool { return max(a, b)-min(a, b) <= 4 }
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input, err := base64.StdEncoding.DecodeString(tt.data)
+			if err != nil {
+				t.Fatalf("decode fixture: %v", err)
+			}
+			result, err := DecodeToPNG(bytes.NewReader(input), Options{})
+			if err != nil {
+				t.Fatalf("DecodeToPNG returned error: %v", err)
+			}
+			if result.Format != "webp" {
+				t.Fatalf("format = %q, want webp", result.Format)
+			}
+			assertPNGSize(t, result.PNG, tt.width, tt.height)
+			got := decodeOutputPixel(t, result.PNG)
+			if !near(got.R, tt.want.R) || !near(got.G, tt.want.G) || !near(got.B, tt.want.B) || !near(got.A, tt.want.A) {
+				t.Fatalf("pixel = %#v, want about %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDecodeToPNGExplainsAnimatedWebP(t *testing.T) {
+	// An extended header with the animation flag for a 1x1 image, then an empty
+	// animation chunk.
+	input := []byte("RIFF\x1a\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00ANIM\x00\x00\x00\x00")
+
+	_, err := DecodeToPNG(bytes.NewReader(input), Options{})
+	if err == nil || !strings.Contains(err.Error(), "animated WebP") {
+		t.Fatalf("expected animated WebP error, got %v", err)
+	}
+}
+
+func TestDecodeToPNGLimitsWorkOnRepeatedCorruptIconEntries(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewGray(image.Rect(0, 0, 10, 10))); err != nil {
+		t.Fatalf("encode PNG fixture: %v", err)
+	}
+	broken := encoded.Bytes()[:33]
+
+	const count = 5
+	var input bytes.Buffer
+	writeFixtureLE(t, &input, []uint16{0, 1, count})
+	for range count {
+		input.Write([]byte{10, 10, 0, 0})
+		writeFixtureLE(t, &input, []uint16{1, 32})
+		writeFixtureLE(t, &input, []uint32{uint32(len(broken)), 6 + count*16})
+	}
+	input.Write(broken)
+
+	_, err := DecodeToPNG(&input, Options{MaxPixels: 250})
+	if err == nil || !strings.Contains(err.Error(), "exceed the limit") {
+		t.Fatalf("expected shared pixel limit error, got %v", err)
+	}
+}
+
+func TestDecodeToPNGExplainsColorMappedTGA(t *testing.T) {
+	input := tgaFixture()
+	input[1], input[2] = 1, 1
+
+	_, err := DecodeToPNG(bytes.NewReader(input), Options{})
+	if err == nil || !strings.Contains(err.Error(), "color-mapped") {
+		t.Fatalf("expected color-mapped TGA error, got %v", err)
 	}
 }
 
