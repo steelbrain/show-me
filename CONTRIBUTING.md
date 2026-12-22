@@ -14,7 +14,7 @@ portable, and easy to audit.
 
 - Prefer the Go standard library.
 - Add dependencies only when they materially improve format support,
-  portability, or safety.
+  portability, or safety. Add their license to `THIRD_PARTY_LICENSES`.
 - Keep terminal protocol generation in isolated packages with deterministic
   tests.
 - Decode untrusted image input with explicit byte and pixel limits.

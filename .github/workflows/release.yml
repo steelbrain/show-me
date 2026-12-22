@@ -12,6 +12,20 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - run: go test ./...
+
+      - run: go vet ./...
+
   build:
     name: Build (${{ matrix.platform }})
     runs-on: ubuntu-latest
@@ -45,11 +59,13 @@ jobs:
             ext: '.exe'
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      # go.mod names the oldest supported Go release. Ship binaries built with
+      # the current one so they include standard library security fixes.
+      - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: stable
 
       - name: Build binary
         env:
@@ -68,13 +84,13 @@ jobs:
           set -euo pipefail
           mkdir -p dist staging
           cp "show-me${EXT}" staging/
-          cp README.md CHANGELOG.md staging/
+          cp README.md CHANGELOG.md LICENSE THIRD_PARTY_LICENSES staging/
           archive="${PLATFORM}-show-me.zip"
           (cd staging && zip -r "../dist/${archive}" .)
           (cd dist && sha256sum "${archive}" > "${archive}.sha256")
 
       - name: Upload archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: show-me-${{ matrix.platform }}
           path: |
@@ -84,13 +100,13 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Download all archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: show-me-*
@@ -100,11 +116,12 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          cat *.sha256 > SHA256SUMS
-          rm *.sha256
+          cat ./*.sha256 > SHA256SUMS
+          rm ./*.sha256
 
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        # Third-party action with write access, so pin the exact commit.
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: |
             dist/*-show-me.zip
