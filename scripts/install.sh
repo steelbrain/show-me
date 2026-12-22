@@ -66,7 +66,10 @@ else
 fi
 
 tmp_dir=$(mktemp -d 2>/dev/null || mktemp -d -t show-me)
-trap 'rm -rf "$tmp_dir"' EXIT INT TERM
+staged_path=""
+trap 'rm -rf "$tmp_dir"; [ -z "$staged_path" ] || rm -f "$staged_path"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 archive_path="$tmp_dir/$asset"
 sums_path="$tmp_dir/SHA256SUMS"
@@ -107,12 +110,18 @@ if [ ! -f "$extract_dir/$binary_name" ]; then
     exit 1
 fi
 
-cp "$extract_dir/$binary_name" "$bin_path"
-chmod 0755 "$bin_path"
+# Rename into place instead of overwriting the old binary: Linux refuses to write
+# to a running executable, and macOS can kill a signed one changed in place.
+staged_path=$(mktemp "$install_dir/.show-me.XXXXXX")
+cp "$extract_dir/$binary_name" "$staged_path"
+chmod 0755 "$staged_path"
 
 if [ "$os" = "macos" ] && command -v xattr >/dev/null 2>&1; then
-    xattr -dr com.apple.quarantine "$bin_path" 2>/dev/null || true
+    xattr -d com.apple.quarantine "$staged_path" 2>/dev/null || true
 fi
+
+mv -f "$staged_path" "$bin_path"
+staged_path=""
 
 echo "Installed show-me at $bin_path"
 
