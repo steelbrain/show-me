@@ -129,7 +129,7 @@ func ParseBackground(value string) (Background, error) {
 
 // SupportedFormats returns the raster formats decoded by this package.
 func SupportedFormats() []string {
-	formats := []string{"bmp", "cur", "gif", "ico", "jpeg", "jpg", "pbm", "pgm", "png", "pnm", "ppm", "tga", "tif", "tiff", "webp"}
+	formats := []string{"bmp", "cur", "gif", "heic", "heif", "ico", "jpeg", "jpg", "pbm", "pgm", "png", "pnm", "ppm", "tga", "tif", "tiff", "webp"}
 	sort.Strings(formats)
 	return formats
 }
@@ -344,6 +344,10 @@ func decodeImage(data []byte, cfg image.Config, format string, maxPixels int64) 
 			return nil, err
 		}
 		return img, nil
+	}
+
+	if format == "heic" {
+		return decodeHEIC(data, cfg, maxPixels)
 	}
 
 	img, _, err := image.Decode(bytes.NewReader(data))

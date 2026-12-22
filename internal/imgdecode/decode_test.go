@@ -435,7 +435,7 @@ func TestDecodeToPNGRejectsPixelLimit(t *testing.T) {
 
 func TestSupportedFormats(t *testing.T) {
 	formats := strings.Join(SupportedFormats(), ",")
-	for _, want := range []string{"bmp", "cur", "gif", "ico", "jpeg", "jpg", "pbm", "pgm", "png", "pnm", "ppm", "tga", "tif", "tiff", "webp"} {
+	for _, want := range []string{"bmp", "cur", "gif", "heic", "heif", "ico", "jpeg", "jpg", "pbm", "pgm", "png", "pnm", "ppm", "tga", "tif", "tiff", "webp"} {
 		if !strings.Contains(formats, want) {
 			t.Fatalf("supported formats %q missing %q", formats, want)
 		}
