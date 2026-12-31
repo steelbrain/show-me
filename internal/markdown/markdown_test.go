@@ -94,6 +94,7 @@ func TestRenderLayout(t *testing.T) {
 			source: "<table>\n<tr><th>npm</th><th>yarn</th><th>note</th></tr>\n<tr><td>\n\n```\nnpm install package\n```\n\n</td><td><pre>yarn add package</pre></td><td>none</td></tr>\n<tr><td colspan=2>Or</td><td></td></tr>\n</table>",
 			want:   "npm:\n    npm install package\nyarn:\n    yarn add package\nnote: none\n\nOr",
 		},
+		{name: "html table with one column of long code", width: 12, source: "<table><tr><th>A</th></tr><tr><td><pre>long command line</pre></td></tr></table>", want: "A:\n    long command line"},
 		{
 			name: "html table that wraps text before code", width: 30,
 			source: "<table><tr><td><pre>npm install x</pre></td><td>some longer words</td></tr></table>",

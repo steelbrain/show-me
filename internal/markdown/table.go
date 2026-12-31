@@ -98,6 +98,9 @@ func columnWidths(rows []tableRow, code []int, room int) ([]int, bool) {
 	}
 	total := 0
 	for i := range widths {
+		if code[i] > max(room, 0) {
+			return nil, false
+		}
 		words[i] = max(words[i], code[i])
 		widths[i] = min(widths[i], max(room, 1))
 		total += widths[i]
