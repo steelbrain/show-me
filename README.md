@@ -19,9 +19,9 @@ curl -fsSL https://raw.githubusercontent.com/steelbrain/show-me/main/scripts/ins
 ```
 
 The installer verifies the download checksum and installs `show-me` to
-`~/.local/bin` by default. Set `SHOW_ME_INSTALL_DIR=/path/to/bin` to choose a
-different directory, `SHOW_ME_VERSION=v1.0.0` to install a specific release, or
-`SHOW_ME_FORCE=1` to reinstall over an existing binary.
+`~/.local/bin` by default. Run it again to update to the latest release. Set
+`SHOW_ME_INSTALL_DIR=/path/to/bin` to choose a different directory, or
+`SHOW_ME_VERSION=v1.0.0` to install a specific release.
 
 With Go installed:
 

@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here.
 
+## Unreleased
+
+### Changed
+
+- The install script updates an existing binary instead of stopping when it finds
+  one. It no longer uses `SHOW_ME_FORCE`.
+
 ## v1.2.0
 
 ### Added

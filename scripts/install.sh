@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Install show-me from the latest GitHub release.
+# Install show-me from the latest GitHub release, or update an installed copy.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/steelbrain/show-me/main/scripts/install.sh | bash
 #
 # Environment:
 #   SHOW_ME_INSTALL_DIR  Install directory, defaults to ~/.local/bin
-#   SHOW_ME_FORCE=1      Re-download even when show-me is already installed
 #   SHOW_ME_VERSION=v1.2 Install a specific tag instead of latest
 
 set -euo pipefail
@@ -30,17 +29,10 @@ esac
 asset="${os}-${arch}-show-me.zip"
 install_dir="${SHOW_ME_INSTALL_DIR:-${BIN_DIR:-$HOME/.local/bin}}"
 bin_path="$install_dir/$binary_name"
-force_install="${SHOW_ME_FORCE:-}"
 
-case "$force_install" in
-    ""|0|f|F|false|False|FALSE|no|No|NO|off|Off|OFF) force_install="" ;;
-    *) force_install=1 ;;
-esac
-
-if [ -e "$bin_path" ] && [ -z "$force_install" ]; then
-    echo "Found existing binary at $bin_path"
-    echo "Set SHOW_ME_FORCE=1 to re-download."
-    exit 0
+if [ -d "$bin_path" ]; then
+    echo "Cannot install show-me: $bin_path is a directory." >&2
+    exit 1
 fi
 
 if command -v curl >/dev/null 2>&1; then
@@ -110,6 +102,14 @@ if [ ! -f "$extract_dir/$binary_name" ]; then
     exit 1
 fi
 
+if [ ! -e "$bin_path" ]; then
+    result="Installed show-me at $bin_path"
+elif cmp -s "$extract_dir/$binary_name" "$bin_path"; then
+    result="This version of show-me is already installed at $bin_path"
+else
+    result="Updated show-me at $bin_path"
+fi
+
 # Rename into place instead of overwriting the old binary: Linux refuses to write
 # to a running executable, and macOS can kill a signed one changed in place.
 staged_path=$(mktemp "$install_dir/.show-me.XXXXXX")
@@ -123,7 +123,7 @@ fi
 mv -f "$staged_path" "$bin_path"
 staged_path=""
 
-echo "Installed show-me at $bin_path"
+echo "$result"
 
 case ":$PATH:" in
     *":$install_dir:"*) ;;
