@@ -127,6 +127,8 @@ type renderer struct {
 	// -1 when none is due. Waiting avoids blank lines around empty blocks.
 	gap   int
 	links int // used to number links
+	// addresses are those of the links in the current table, with their text.
+	addresses []string
 	// htmlLists are the HTML lists left open by earlier blocks of the same
 	// container. Blank lines split a list into several blocks.
 	htmlLists []htmlList

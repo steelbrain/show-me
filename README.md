@@ -66,7 +66,8 @@ for files with other names.
   not wrapped, so it can be copied in one piece.
 - Links are clickable in terminals that support OSC 8 hyperlinks, including
   Kitty, WezTerm, and Ghostty. Relative links open the local file. In terminals
-  that are not known to support them, the address follows the link text.
+  that are not known to support them, the address follows the link text, or
+  the table that the link is in.
 - Tables shrink to fit by wrapping their cells. A table with too many columns for
   the width is written as a list of `header: value` lines. So are HTML tables that
   have images, or code that does not fit.

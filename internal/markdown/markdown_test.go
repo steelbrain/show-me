@@ -292,6 +292,9 @@ func TestRenderShowsAddresses(t *testing.T) {
 		return "file:///dir/" + destination
 	}}
 	for source, want := range map[string]string{
+		"![pic](data:image/png;base64,AAAA)":                                           "[image: pic]",
+		"|[a](u) [a](u)|[u](u)|\n|-|-|\n|[b](v&#27;)||\n\n[c](w)":                      "┌─────┬───┐\n│ a a │ u │\n├─────┼───┤\n│ b   │   │\n└─────┴───┘\na: u\nb: v\ufffd\n\nc (w)",
+		"<table><tr><td><a href=u>a</a></table><table><tr><td><a href=v>b</a></table>": "┌───┐\n│ a │\n└───┘\na: u\n┌───┐\n│ b │\n└───┘\nb: v",
 		"[a](b.md), c":                           "a (b.md), c",
 		"[a](#b)":                                "a",
 		"<https://x.org> www.x.org a@b.c":        "https://x.org www.x.org a@b.c",
@@ -301,14 +304,30 @@ func TestRenderShowsAddresses(t *testing.T) {
 		"[![pic](a.png)](u)":                     "[image: pic] (u)",
 		`<a href="u"><b>a</b></a> b`:             "a (u) b",
 		"<a href=u>\n\none\n\n</a>\n\ntwo":       "one\n\n(u)\n\ntwo",
-		"|A|\n|-|\n|[a](u)|":                     "┌───────┐\n│ A     │\n├───────┤\n│ a (u) │\n└───────┘",
+		"|A|\n|-|\n|[a](u)|":                     "┌───┐\n│ A │\n├───┤\n│ a │\n└───┘\na: u",
 		"[a](u&#27;[2J)":                         "a (u\ufffd[2J)",
 		"[a **b**](u)":                           "a b (u)",
 		"<a href=u>unclosed":                     "unclosed",
-		"<table><tr><td><a href=u>a</a></table>": "┌───────┐\n│ a (u) │\n└───────┘",
+		"<table><tr><td><a href=u>a</a></table>": "┌───┐\n│ a │\n└───┘\na: u",
 	} {
 		if got := escapeSequence.ReplaceAllString(render(t, source, opts), ""); got != want {
 			t.Errorf("%q:\nwant %q\n got %q", source, want, got)
+		}
+	}
+}
+
+func TestRenderShowsImageCaptionAddressOnce(t *testing.T) {
+	opts := Options{
+		Width: 80, ShowAddresses: true,
+		Link:  func(destination string) string { return "file:///" + destination },
+		Image: func(string, int, int) func() error { return func() error { return nil } },
+	}
+	for source, want := range map[string]string{
+		"[![](a.png)](u)":     "\nu",
+		"[![logo](a.png)](u)": "\nlogo\n(u)",
+	} {
+		if got := escapeSequence.ReplaceAllString(render(t, source, opts), ""); got != want {
+			t.Errorf("%q: got %q, want %q", source, got, want)
 		}
 	}
 }

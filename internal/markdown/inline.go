@@ -281,9 +281,10 @@ func (b *builder) position() position {
 }
 
 // addAddress adds the address of a link that has ended, unless the text since
-// start already is the address.
+// start already is the address. In a table it is kept for the end, because cells
+// are too narrow for most addresses.
 func (b *builder) addAddress(l link, start position) {
-	if !b.r.opts.ShowAddresses || b.plain || l == (link{}) {
+	if !b.r.opts.ShowAddresses || b.plain || l == (link{}) || strings.HasPrefix(strings.ToLower(l.destination), "data:") {
 		return
 	}
 	short := func(address string) string {
@@ -293,7 +294,19 @@ func (b *builder) addAddress(l link, start position) {
 		}
 		return strings.TrimSuffix(address, "/")
 	}
-	if start.part == b.current && short(b.current.text.String()[start.offset:]) == short(l.destination) {
+	text := b.current.text.String()
+	if start.part == b.current {
+		text = text[start.offset:]
+	} // Otherwise an image started a new part, which has only its caption.
+	if short(text) == short(l.destination) {
+		return
+	}
+	if b.inTable {
+		name := strings.Join(strings.Fields(text), " ")
+		if name != "" {
+			name += ": "
+		}
+		b.r.addresses = append(b.r.addresses, name+sanitize(l.destination))
 		return
 	}
 	b.styled(func() {
@@ -340,7 +353,7 @@ func (b *builder) image(destination string, description string, width int) {
 			if b.link != (link{}) {
 				// Terminals cannot link an image, so link a caption below it.
 				if strings.TrimSpace(description) == "" {
-					description = b.link.address
+					description = b.link.destination
 				}
 				b.addText(description)
 				b.newline()

@@ -29,6 +29,20 @@ func (r *renderer) table(n *extast.Table) {
 	if !r.drawTable(header, rows, n.Alignments, make([]int, len(header))) {
 		r.tableAsList(header, rows)
 	}
+	r.tableAddresses(r.addresses)
+	r.addresses = nil
+}
+
+// tableAddresses writes the addresses of the links in a table below it. They are
+// not wrapped, so that they can be copied.
+func (r *renderer) tableAddresses(addresses []string) {
+	written := make(map[string]bool)
+	for _, address := range addresses {
+		if !written[address] {
+			r.line(dim(address))
+			written[address] = true
+		}
+	}
 }
 
 // drawTable writes a table with as many columns as header, which can be empty
