@@ -127,6 +127,10 @@ type renderer struct {
 	// htmlLists are the HTML lists left open by earlier blocks of the same
 	// container. Blank lines split a list into several blocks.
 	htmlLists []htmlList
+	// htmlLink is an HTML link that started in an earlier block, and lastLink the
+	// one that the last block left open.
+	htmlLink link
+	lastLink link
 
 	decoder *bufio.Writer
 	decoded bytes.Buffer
@@ -177,9 +181,9 @@ func (r *renderer) nested(n ast.Node, p prefix, tight bool, depth int) {
 	r.prefixes = append(r.prefixes, p)
 	r.indent += p.width
 	lists := r.htmlLists
-	r.htmlLists = nil
 	r.children(n, tight, depth)
-	r.htmlLists = lists
+	// The container can end lists from outside, but not leave its own open.
+	r.htmlLists = lists[:min(len(lists), len(r.htmlLists))]
 	r.prefixes = r.prefixes[:len(r.prefixes)-1]
 	r.indent -= p.width
 }
@@ -187,17 +191,47 @@ func (r *renderer) nested(n ast.Node, p prefix, tight bool, depth int) {
 // children renders the child blocks of n with a blank line between them, or
 // without one when tight.
 func (r *renderer) children(n ast.Node, tight bool, depth int) {
+	blocks := make([]ast.Node, 0, n.ChildCount())
+	for child := n.FirstChild(); child != nil; child = child.NextSibling() {
+		blocks = append(blocks, child)
+	}
+	spans := r.findHTMLSpans(blocks)
+
 	wrote := false
-	for child := n.FirstChild(); child != nil && r.err == nil; child = child.NextSibling() {
+	outerLink, linkEnd := r.htmlLink, 0
+	for i := 0; i < len(blocks) && r.err == nil; i++ {
 		if wrote && !tight {
 			r.gap = len(r.prefixes)
 		}
 		before := r.lines
-		r.block(child, depth+1)
+		first := i
+		if spans.tables != nil && spans.tables[i] > i {
+			b := r.newBuilder()
+			for end := i; i <= end; i++ {
+				end = max(end, spans.tables[i])
+				b.block(blocks[i], depth+1)
+			}
+			i--
+			r.flow(b)
+		} else {
+			r.block(blocks[i], depth+1)
+		}
 		if r.lines > before {
 			wrote = true
 		}
+
+		if linkEnd > 0 && i >= linkEnd {
+			r.htmlLink, linkEnd = outerLink, 0
+		}
+		if spans.links != nil {
+			for ; first <= i; first++ {
+				if spans.links[first] > i {
+					r.htmlLink, linkEnd = r.lastLink, spans.links[first]
+				}
+			}
+		}
 	}
+	r.htmlLink = outerLink
 }
 
 func (r *renderer) block(n ast.Node, depth int) {
@@ -223,19 +257,9 @@ func (r *renderer) block(n ast.Node, depth int) {
 	case *ast.List:
 		r.list(n, depth)
 	case *ast.HTMLBlock:
-		var source strings.Builder
-		for i := range n.Lines().Len() {
-			segment := n.Lines().At(i)
-			source.Write(segment.Value(r.source))
-		}
-		if n.HasClosure() {
-			source.Write(n.ClosureLine.Value(r.source))
-		}
 		b := r.newBuilder()
-		b.lists = r.htmlLists
-		b.html(source.String())
+		b.html(r.htmlSource(n))
 		r.flow(b)
-		r.htmlLists = b.lists
 	case *extast.Table:
 		r.table(n)
 	case *extast.FootnoteList:
@@ -267,8 +291,14 @@ func (r *renderer) heading(n *ast.Heading) {
 // flow writes wrapped text and the images and HTML tables between it. It returns the width of
 // the widest text line.
 func (r *renderer) flow(b *builder) int {
+	parts := b.parts()
+	r.htmlLists, r.lastLink = b.lists, b.link
+	return r.writeParts(parts)
+}
+
+func (r *renderer) writeParts(parts []*part) int {
 	widest := 0
-	for _, part := range b.parts() {
+	for _, part := range parts {
 		if part.image != nil {
 			r.line("")
 			if r.err == nil {
@@ -330,10 +360,7 @@ func (r *renderer) list(n *ast.List, depth int) {
 			number++
 		}
 		if box := taskCheckBox(item); box != nil {
-			check := "☐ "
-			if box.IsChecked {
-				check = "☑ "
-			}
+			check := checkMark(box)
 			if n.IsOrdered() {
 				marker += check
 			} else {
@@ -372,6 +399,13 @@ func (r *renderer) item(n ast.Node, marker string, tight bool, depth int) {
 	if r.lines == before {
 		r.line(marker) // An empty item still has its marker.
 	}
+}
+
+func checkMark(box *extast.TaskCheckBox) string {
+	if box.IsChecked {
+		return "☑ "
+	}
+	return "☐ "
 }
 
 // taskCheckBox returns the check box that starts a task list item, if any.

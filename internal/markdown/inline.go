@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
 	extast "github.com/yuin/goldmark/extension/ast"
@@ -37,7 +38,7 @@ type builder struct {
 	link  link
 	// plain collects only text, for image descriptions.
 	plain bool
-	// inTable describes images instead of showing them.
+	// inTable describes images instead of showing them, except in HTML cells.
 	inTable bool
 
 	done    []*part
@@ -52,6 +53,9 @@ type builder struct {
 	verbatim bool
 	lists    []htmlList
 	table    *htmlTable // the open one, if any
+	cell     *htmlCell  // the open one in table, if any
+	// script is '^' or '_' at the start of superscript or subscript text.
+	script rune
 }
 
 // htmlList is an open HTML list. Number is that of the next item, for lists that
@@ -69,7 +73,12 @@ type openTag struct {
 }
 
 func (r *renderer) newBuilder() *builder {
-	return &builder{r: r, current: &part{}, fresh: true}
+	b := &builder{r: r, current: &part{}, fresh: true, lists: r.htmlLists}
+	if r.htmlLink != (link{}) {
+		b.openTags = []openTag{{name: "a"}}
+		b.setLink(r.htmlLink)
+	}
+	return b
 }
 
 func (b *builder) parts() []*part {
@@ -94,6 +103,10 @@ func (b *builder) write(s string) {
 // addText adds text with runs of whitespace collapsed.
 func (b *builder) addText(s string) {
 	s = sanitize(s)
+	if b.script != 0 {
+		s = b.scriptText(s)
+		b.script = 0
+	}
 	var out strings.Builder
 	space := b.fresh || b.space
 	for _, c := range s {
@@ -135,8 +148,13 @@ func (b *builder) endLine() {
 
 // split puts what follows in a new part.
 func (b *builder) split(parts ...*part) {
-	b.done = append(append(b.done, b.current), parts...)
+	previous := b.current
 	b.current = &part{}
+	if b.cell != nil {
+		b.cell.parts = append(append(b.cell.parts, parts...), b.current)
+	} else {
+		b.done = append(append(b.done, previous), parts...)
+	}
 	b.fresh = true
 }
 
@@ -219,12 +237,7 @@ func (b *builder) inline(n ast.Node, depth int) {
 		description.children(n, depth)
 		b.image(b.r.decode(n.Destination), description.current.text.String(), 0)
 	case *ast.RawHTML:
-		var tag strings.Builder
-		for i := range n.Segments.Len() {
-			segment := n.Segments.At(i)
-			tag.Write(segment.Value(source))
-		}
-		b.html(tag.String())
+		b.html(b.r.rawHTML(n))
 	case *extast.FootnoteLink:
 		b.styled(func() {
 			b.style.color = colorLink
@@ -247,9 +260,13 @@ func (b *builder) styled(f func()) {
 }
 
 func (b *builder) startLink(destination string) {
+	b.setLink(b.r.newLink(destination))
+}
+
+func (b *builder) setLink(l link) {
 	b.style.color = colorLink
 	b.style.underline = true
-	b.link = b.r.newLink(destination)
+	b.link = l
 }
 
 // newLink numbers links so the terminal treats the pieces of a wrapped link as
@@ -271,7 +288,7 @@ func (b *builder) image(destination string, description string, width int) {
 		b.addText(description)
 		return
 	}
-	if b.r.opts.Image != nil && !b.inTable {
+	if b.r.opts.Image != nil && (!b.inTable || b.cell != nil) {
 		if show := b.r.opts.Image(destination, width, b.r.available()); show != nil {
 			preformatted := b.current.preformatted
 			b.split(&part{image: show})
@@ -391,6 +408,10 @@ func (b *builder) startTag(token xhtml.Token) {
 		b.startLine()
 	}
 	switch token.Data {
+	case "sup":
+		b.script = '^'
+	case "sub":
+		b.script = '_'
 	case "ul", "ol":
 		number, err := strconv.Atoi(attribute("start"))
 		if err != nil {
@@ -439,6 +460,8 @@ func (b *builder) endTag(name string) {
 		b.endLine()
 	}
 	switch name {
+	case "sup", "sub":
+		b.script = 0
 	case "ul", "ol":
 		b.lists = b.lists[:max(len(b.lists)-1, 0)]
 	case "pre":
@@ -447,6 +470,37 @@ func (b *builder) endTag(name string) {
 		}
 		b.verbatim = false
 	}
+}
+
+var (
+	superscripts = strings.NewReplacer("0", "⁰", "1", "¹", "2", "²", "3", "³", "4", "⁴", "5", "⁵", "6", "⁶", "7", "⁷", "8", "⁸", "9", "⁹",
+		"+", "⁺", "-", "⁻", "−", "⁻", "=", "⁼", "(", "⁽", ")", "⁾", "n", "ⁿ", "i", "ⁱ")
+	subscripts = strings.NewReplacer("0", "₀", "1", "₁", "2", "₂", "3", "₃", "4", "₄", "5", "₅", "6", "₆", "7", "₇", "8", "₈", "9", "₉",
+		"+", "₊", "-", "₋", "−", "₋", "=", "₌", "(", "₍", ")", "₎")
+)
+
+// scriptText marks superscript and subscript text that directly follows a word or
+// number, because 2 to the power of 10 must not read as 210. Elsewhere the tags
+// only make text small.
+func (b *builder) scriptText(s string) string {
+	previous, _ := utf8.DecodeLastRuneInString(b.current.text.String())
+	first, _ := utf8.DecodeRuneInString(s)
+	if b.fresh || !unicode.IsLetter(previous) && !unicode.IsDigit(previous) && previous != ')' {
+		return s
+	}
+	replacer, characters := superscripts, "0123456789+-−=()ni"
+	if b.script == '_' {
+		replacer, characters = subscripts, "0123456789+-−=()"
+	}
+	switch {
+	case strings.Trim(s, characters) == "":
+		return replacer.Replace(s)
+	case b.script == '^' && (s == "st" || s == "nd" || s == "rd" || s == "th"):
+		return s // 1st reads well as it is.
+	case unicode.IsLetter(first) || unicode.IsDigit(first) || first == '-' || first == '+':
+		return string(b.script) + s
+	}
+	return s
 }
 
 func isBlockTag(name string) bool {

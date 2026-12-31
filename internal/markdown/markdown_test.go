@@ -81,8 +81,19 @@ func TestRenderLayout(t *testing.T) {
 			source: "<table><tr><td rowspan=2>a<td colspan=2>b<tr><td>c<td>d<tr><td>e</table>",
 			want:   "┌───┬───┬───┐\n│ a │ b │   │\n│   │ c │ d │\n│ e │   │   │\n└───┴───┴───┘",
 		},
-		{name: "html table around Markdown", source: "<table><tr><td>\n\n**a**\n\n</td></tr></table>", want: "a"},
-		{name: "html table row emptied by blank lines", source: "<table>\n<tr><th>A</th></tr>\n<tr><td>\n\nx\n\n</td></tr>\n<tr><td>Or</td></tr>\n<tr><td>\n\ny\n\n</td></tr></table>", want: "┌───┐\n│ A │\n└───┘\n\nx\n\n┌────┐\n│ Or │\n└────┘\n\ny"},
+		{name: "html table around Markdown", source: "<table><tr><td>\n\n**a**\n\n</td></tr></table>", want: "┌───┐\n│ a │\n└───┘"},
+		{name: "html table without an end and with blank lines", source: "<table>\n<tr><th>A</th></tr>\n<tr><td>\n\nx\n\n</td></tr>\n<tr><td>Or</td></tr>\n<tr><td>\n\ny\n\n</td></tr>", want: "┌───┐\n│ A │\n└───┘\n\nx\n\n┌────┐\n│ Or │\n└────┘\n\ny"},
+		{
+			name: "html table with Markdown blocks", width: 40,
+			source: "before\n\n<table>\n<tr><th>npm</th><th>B</th></tr>\n\n<tr><td>\n\n```sh\nnpm  i\n\n  x\n```\n\n</td><td>\n\n1. one\n   - [x] two\n2. **three**\n\ntext</td></tr>\n\n</table>\n\nafter",
+			want:   "before\n\n┌────────┬───────────┐\n│ npm    │ B         │\n├────────┼───────────┤\n│ npm  i │ 1. one    │\n│        │   • ☑ two │\n│   x    │ 2. three  │\n│        │ text      │\n└────────┴───────────┘\n\nafter",
+		},
+		{name: "html list with a blank line in a table", source: "<table><tr><td><ol><li>a\n\nb\n\n</li><li>c</li></ol></td></tr></table>", want: "┌──────┐\n│ 1. a │\n│ b    │\n│ 2. c │\n└──────┘"},
+		{name: "html table ended in a paragraph", source: "<table><tr><td>\n\na</td></tr></table>\n\nb", want: "┌───┐\n│ a │\n└───┘\n\nb"},
+		{name: "adjacent html tables", source: "<table><tr><td>\n\na\n\n</td></tr></table><table><tr><td>\n\nb\n\n</td></tr></table>\n\nc", want: "┌───┐\n│ a │\n└───┘\n┌───┐\n│ b │\n└───┘\n\nc"},
+		{name: "html list ended in a paragraph", source: "<ol>\n<li>\n\na</li></ol>\n\n<ul><li>b</li></ul>", want: "1.\n\na\n\n• b"},
+		{name: "html list ended in a list item", source: "<ul>\n\n- a\n  </ul>\n\n<ul><li>b</li></ul>", want: "• a\n\n• b"},
+		{name: "scripts", source: "2<sup>10</sup> 10<sup>-6</sup> H<sub>2</sub>O x<sub>max</sub> e<sup>kT</sup> 1<sup>st</sup> a<sup>[1]</sup> <sub>small print</sub>", want: "2¹⁰ 10⁻⁶ H₂O x_max e^kT 1st a[1] small print"},
 		{name: "html list with a blank line", source: "<ol>\n<li>a\n\nb\n\n</li>\n<li>c</li>\n</ol>\n\n<ul><li>d</li></ul>", want: "1. a\n\nb\n\n2. c\n\n• d"},
 		{name: "html list with a table", source: "<ol><li>a<table><tr><td>1</td></tr></table></li><li>b</li></ol>", want: "1. a\n┌───┐\n│ 1 │\n└───┘\n2. b"},
 		{name: "html list left open in a quote", source: "> <ol><li>a\n\n<ul><li>b</li></ul>", want: "│ 1. a\n\n• b"},
@@ -243,6 +254,39 @@ func TestRenderLinksImageCaption(t *testing.T) {
 	}
 }
 
+func TestRenderHTMLLinkAcrossBlocks(t *testing.T) {
+	opts := Options{Width: 40, Link: func(destination string) string { return destination }}
+	linked := func(s string) string { return "\x1b]8;id=1;u\x1b\\\x1b[4;34m" + s + "\x1b[0m\x1b]8;;\x1b\\" }
+	for source, want := range map[string]string{
+		"<a href=u>\n\none\n\ntwo\n\n</a>\n\nthree": linked("one") + "\n\n" + linked("two") + "\n\nthree",
+		"<a href=u>\n\n> one</a> two\n\nthree":      "\x1b[2m│\x1b[0m " + linked("one") + " two\n\nthree",
+		"<a href=u>\n\none":                         "one", // It never ends.
+	} {
+		if got := render(t, source, opts); got != want {
+			t.Errorf("%q:\nwant %q\n got %q", source, want, got)
+		}
+	}
+}
+
+func TestRenderImagesInHTMLTable(t *testing.T) {
+	var out strings.Builder
+	opts := Options{Width: 40, Image: func(destination string, width int, columns int) func() error {
+		if destination == "gone.png" {
+			return nil
+		}
+		return func() error { out.WriteString("<" + destination + ">"); return nil }
+	}}
+	source := "<table><tr><th>A</th><th>B</th></tr>\n<tr><td><img src=a.png></td><td>\n\n![](b.png)\ntext\n\n</td></tr></table>\n\n" +
+		"<table><tr><td><img src=gone.png></td></tr></table>"
+	if err := Parse([]byte(source)).Render(&out, opts); err != nil {
+		t.Fatalf("Render returned error: %v", err)
+	}
+	want := "A\nB\n\n<a.png>\n<b.png>\ntext\n\n┌───────────────────┐\n│ [image: gone.png] │\n└───────────────────┘"
+	if got := escapeSequence.ReplaceAllString(out.String(), ""); got != want {
+		t.Fatalf("unexpected output:\nwant %q\n got %q", want, got)
+	}
+}
+
 func TestRenderStaysWithinWidth(t *testing.T) {
 	source := "# Heading that is long\n\n- item one two three\n  > quote with several words\n  >\n  > | a | b |\n  > |---|---|\n  > | some words | 日本語テキスト |\n\n" + strings.Repeat("> ", 30) + "deep"
 	for width := 1; width <= 60; width++ {
@@ -273,6 +317,8 @@ func TestRenderDeepNesting(t *testing.T) {
 		strings.Repeat("<table><tr><td>", 20_000),
 		"<table>" + strings.Repeat("<tr><td colspan=1000 rowspan=1000>a", 1_000),
 		strings.Repeat("<ol><li>", 20_000),
+		strings.Repeat("<table>\n\n", 5_000) + strings.Repeat("</table>\n\n", 5_000),
+		strings.Repeat("<a href=u>\n\nx\n\n", 5_000),
 		"<pre>" + strings.Repeat("a\n", 50_000),
 	} {
 		if err := Parse([]byte(source)).Render(io.Discard, Options{Width: 80}); err != nil {

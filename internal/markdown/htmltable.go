@@ -11,9 +11,14 @@ import (
 // column and row spans.
 const maxHTMLColumns = 200
 
+// htmlCell has several parts only when it has images.
+type htmlCell struct {
+	parts []*part
+}
+
 // htmlTable collects the cells of an HTML table. A nil cell is empty.
 type htmlTable struct {
-	rows [][]*part
+	rows [][]*htmlCell
 	// header is true while the first row has only header cells.
 	header bool
 	// spans has the number of further rows that a cell above covers, by column.
@@ -102,6 +107,7 @@ func (b *builder) leaveCell() {
 	b.openTags = b.openTags[:min(t.openTags, len(b.openTags))]
 	b.verbatim = false
 	b.lists = nil
+	b.cell = nil
 	b.current = t.outside
 	b.fresh, b.space = true, false
 }
@@ -132,6 +138,7 @@ func (b *builder) startCell(header bool, attribute func(string) string) {
 		return max(n, 1)
 	}
 	b.current = &part{}
+	b.cell = &htmlCell{parts: []*part{b.current}}
 	for i := range min(span("colspan"), maxHTMLColumns-len(*row)) {
 		column := len(*row)
 		for len(t.spans) <= column {
@@ -146,7 +153,7 @@ func (b *builder) startCell(header bool, attribute func(string) string) {
 			t.alignments[column] = extast.AlignRight
 		}
 		if i == 0 {
-			*row = append(*row, b.current)
+			*row = append(*row, b.cell)
 		} else {
 			*row = append(*row, nil)
 		}
@@ -182,6 +189,15 @@ func (b *builder) endTable() {
 }
 
 func (r *renderer) htmlTable(t *htmlTable) {
+	for _, cells := range t.rows {
+		for _, cell := range cells {
+			if cell != nil && len(cell.parts) > 1 {
+				r.htmlTableAsBlocks(t)
+				return
+			}
+		}
+	}
+
 	columns := 0
 	filled := 0 // rows up to the last one with content
 	rows := make([]tableRow, len(t.rows))
@@ -189,14 +205,14 @@ func (r *renderer) htmlTable(t *htmlTable) {
 		columns = max(columns, len(cells))
 		rows[i] = make(tableRow, len(cells))
 		for column, cell := range cells {
-			if cell != nil && strings.TrimSpace(cell.text.String()) != "" {
-				rows[i][column] = cell.glyphs()
+			if cell != nil && strings.TrimSpace(cell.parts[0].text.String()) != "" {
+				rows[i][column] = cell.parts[0].glyphs()
 				filled = i + 1
 			}
 		}
 	}
-	// Blank lines move what follows them out of the table. Drop the rows that this
-	// leaves empty at the end.
+	// Without an end tag, blank lines move what follows them out of the table. Drop
+	// the rows that this leaves empty at the end.
 	rows = rows[:filled]
 	if filled == 0 {
 		return
@@ -207,4 +223,22 @@ func (r *renderer) htmlTable(t *htmlTable) {
 		rows = rows[1:]
 	}
 	r.drawTable(header, rows, t.alignments)
+}
+
+// htmlTableAsBlocks writes the cells below each other. Images cannot be placed
+// side by side, and tables with images are mostly used for layout.
+func (r *renderer) htmlTableAsBlocks(t *htmlTable) {
+	wrote := false
+	for _, cells := range t.rows {
+		if wrote {
+			r.gap = len(r.prefixes)
+		}
+		before := r.lines
+		for _, cell := range cells {
+			if cell != nil {
+				r.writeParts(cell.parts)
+			}
+		}
+		wrote = wrote || r.lines > before
+	}
 }

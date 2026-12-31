@@ -70,8 +70,9 @@ HTML tags. Standard input is always read as an image.
 - Local images are shown at their own size, or at the `width` of an HTML `<img>`,
   and shrunk to fit the terminal and `--height`. `--background` applies to them.
 - An image that is a link gets a clickable caption below it.
-- Images inside tables, remote images, and images that cannot be read are replaced
-  by their description. `show-me` never downloads anything.
+- An HTML table that has images is written as its cells below each other.
+- Images inside Markdown tables, remote images, and images that cannot be read are
+  replaced by their description. `show-me` never downloads anything.
 
 The other placement flags do not affect Markdown.
 
