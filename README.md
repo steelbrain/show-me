@@ -66,11 +66,11 @@ HTML tags. Standard input is always read as an image.
   Kitty, WezTerm, and Ghostty. Relative links open the local file. Other terminals
   show the link text without its address.
 - Tables shrink to fit by wrapping their cells. A table with too many columns for
-  the width is written as a list of `header: value` lines.
+  the width is written as a list of `header: value` lines. So are HTML tables that
+  have images, or code that does not fit.
 - Local images are shown at their own size, or at the `width` of an HTML `<img>`,
   and shrunk to fit the terminal and `--height`. `--background` applies to them.
 - An image that is a link gets a clickable caption below it.
-- An HTML table that has images is written as its cells below each other.
 - Images inside Markdown tables, remote images, and images that cannot be read are
   replaced by their description. `show-me` never downloads anything.
 

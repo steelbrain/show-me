@@ -118,10 +118,17 @@ func (b *builder) block(n ast.Node, depth int) {
 			b.children(n, 0)
 		})
 	case *ast.CodeBlock, *ast.FencedCodeBlock:
+		if b.cell != nil {
+			b.split()
+			b.current.preformatted = true
+		}
 		b.styled(func() {
 			b.style.color = colorCode
 			b.addVerbatim(strings.Join(b.r.codeLines(n), "\n"))
 		})
+		if b.cell != nil {
+			b.split()
+		}
 	case *ast.List:
 		b.lists = append(b.lists, htmlList{ordered: n.IsOrdered(), number: n.Start})
 		for item := n.FirstChild(); item != nil; item = item.NextSibling() {

@@ -89,6 +89,16 @@ func TestRenderLayout(t *testing.T) {
 			want:   "before\n\n┌────────┬───────────┐\n│ npm    │ B         │\n├────────┼───────────┤\n│ npm  i │ 1. one    │\n│        │   • ☑ two │\n│   x    │ 2. three  │\n│        │ text      │\n└────────┴───────────┘\n\nafter",
 		},
 		{name: "html list with a blank line in a table", source: "<table><tr><td><ol><li>a\n\nb\n\n</li><li>c</li></ol></td></tr></table>", want: "┌──────┐\n│ 1. a │\n│ b    │\n│ 2. c │\n└──────┘"},
+		{
+			name: "html table with code that does not fit", width: 24,
+			source: "<table>\n<tr><th>npm</th><th>yarn</th><th>note</th></tr>\n<tr><td>\n\n```\nnpm install package\n```\n\n</td><td><pre>yarn add package</pre></td><td>none</td></tr>\n<tr><td colspan=2>Or</td><td></td></tr>\n</table>",
+			want:   "npm:\n    npm install package\nyarn:\n    yarn add package\nnote: none\n\nOr",
+		},
+		{
+			name: "html table that wraps text before code", width: 30,
+			source: "<table><tr><td><pre>npm install x</pre></td><td>some longer words</td></tr></table>",
+			want:   "┌───────────────┬────────────┐\n│ npm install x │ some       │\n│               │ longer     │\n│               │ words      │\n└───────────────┴────────────┘",
+		},
 		{name: "html table ended in a paragraph", source: "<table><tr><td>\n\na</td></tr></table>\n\nb", want: "┌───┐\n│ a │\n└───┘\n\nb"},
 		{name: "adjacent html tables", source: "<table><tr><td>\n\na\n\n</td></tr></table><table><tr><td>\n\nb\n\n</td></tr></table>\n\nc", want: "┌───┐\n│ a │\n└───┘\n┌───┐\n│ b │\n└───┘\n\nc"},
 		{name: "html list ended in a paragraph", source: "<ol>\n<li>\n\na</li></ol>\n\n<ul><li>b</li></ul>", want: "1.\n\na\n\n• b"},
@@ -277,11 +287,12 @@ func TestRenderImagesInHTMLTable(t *testing.T) {
 		return func() error { out.WriteString("<" + destination + ">"); return nil }
 	}}
 	source := "<table><tr><th>A</th><th>B</th></tr>\n<tr><td><img src=a.png></td><td>\n\n![](b.png)\ntext\n\n</td></tr></table>\n\n" +
+		"<table><tr><td><img src=a.png> Linux</td></tr></table>\n\n" +
 		"<table><tr><td><img src=gone.png></td></tr></table>"
 	if err := Parse([]byte(source)).Render(&out, opts); err != nil {
 		t.Fatalf("Render returned error: %v", err)
 	}
-	want := "A\nB\n\n<a.png>\n<b.png>\ntext\n\n┌───────────────────┐\n│ [image: gone.png] │\n└───────────────────┘"
+	want := "A:\n<a.png>\nB:\n<b.png>\ntext\n\n<a.png>\nLinux\n\n┌───────────────────┐\n│ [image: gone.png] │\n└───────────────────┘"
 	if got := escapeSequence.ReplaceAllString(out.String(), ""); got != want {
 		t.Fatalf("unexpected output:\nwant %q\n got %q", want, got)
 	}

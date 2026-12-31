@@ -419,7 +419,7 @@ func (b *builder) startTag(token xhtml.Token) {
 		}
 		b.lists = append(b.lists, htmlList{ordered: token.Data == "ol", number: number})
 	case "pre":
-		if !b.inTable && !b.plain {
+		if (!b.inTable || b.cell != nil) && !b.plain {
 			b.split()
 			b.current.preformatted = true
 		}

@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,9 +12,10 @@ import (
 // column and row spans.
 const maxHTMLColumns = 200
 
-// htmlCell has several parts only when it has images.
+// htmlCell has several parts when it has images or code.
 type htmlCell struct {
 	parts []*part
+	wide  bool // whether it spans several columns
 }
 
 // htmlTable collects the cells of an HTML table. A nil cell is empty.
@@ -138,7 +140,7 @@ func (b *builder) startCell(header bool, attribute func(string) string) {
 		return max(n, 1)
 	}
 	b.current = &part{}
-	b.cell = &htmlCell{parts: []*part{b.current}}
+	b.cell = &htmlCell{parts: []*part{b.current}, wide: span("colspan") > 1}
 	for i := range min(span("colspan"), maxHTMLColumns-len(*row)) {
 		column := len(*row)
 		for len(t.spans) <= column {
@@ -189,56 +191,118 @@ func (b *builder) endTable() {
 }
 
 func (r *renderer) htmlTable(t *htmlTable) {
-	for _, cells := range t.rows {
-		for _, cell := range cells {
-			if cell != nil && len(cell.parts) > 1 {
-				r.htmlTableAsBlocks(t)
-				return
-			}
-		}
-	}
-
 	columns := 0
 	filled := 0 // rows up to the last one with content
-	rows := make([]tableRow, len(t.rows))
+	images := false
 	for i, cells := range t.rows {
 		columns = max(columns, len(cells))
-		rows[i] = make(tableRow, len(cells))
-		for column, cell := range cells {
-			if cell != nil && strings.TrimSpace(cell.parts[0].text.String()) != "" {
-				rows[i][column] = cell.parts[0].glyphs()
+		for _, cell := range cells {
+			if cell == nil {
+				continue
+			}
+			if !cell.empty() {
 				filled = i + 1
 			}
+			images = images || cell.hasImage()
 		}
 	}
 	// Without an end tag, blank lines move what follows them out of the table. Drop
 	// the rows that this leaves empty at the end.
-	rows = rows[:filled]
+	t.rows = t.rows[:filled]
 	if filled == 0 {
 		return
+	}
+	// The terminal places images, so they cannot be part of a line of text.
+	if images {
+		r.htmlTableAsList(t)
+		return
+	}
+
+	rows := make([]tableRow, len(t.rows))
+	code := make([]int, columns)
+	for i, cells := range t.rows {
+		rows[i] = make(tableRow, len(cells))
+		for column, cell := range cells {
+			if cell == nil || cell.empty() {
+				continue
+			}
+			for _, part := range cell.parts {
+				glyphs := part.glyphs()
+				if part.preformatted {
+					width, _ := naturalWidth(glyphs)
+					code[column] = max(code[column], width)
+				}
+				rows[i][column] = append(rows[i][column], glyphs...)
+			}
+		}
 	}
 	header := make(tableRow, columns)
 	if t.header {
 		copy(header, rows[0])
 		rows = rows[1:]
 	}
-	r.drawTable(header, rows, t.alignments)
+	if !r.drawTable(header, rows, t.alignments, code) {
+		r.htmlTableAsList(t)
+	}
 }
 
-// htmlTableAsBlocks writes the cells below each other. Images cannot be placed
-// side by side, and tables with images are mostly used for layout.
-func (r *renderer) htmlTableAsBlocks(t *htmlTable) {
+// htmlTableAsList writes the cells below each other, after the name of their
+// column if the table has a header.
+func (r *renderer) htmlTableAsList(t *htmlTable) {
+	rows := t.rows
+	var header []*htmlCell
+	if t.header && len(rows) > 1 {
+		header = rows[0]
+		rows = rows[1:]
+	}
+	for _, cell := range header {
+		if cell != nil && cell.hasImage() {
+			header, rows = nil, t.rows // A label cannot show it.
+			break
+		}
+	}
+
 	wrote := false
-	for _, cells := range t.rows {
+	for _, cells := range rows {
 		if wrote {
 			r.gap = len(r.prefixes)
 		}
 		before := r.lines
-		for _, cell := range cells {
-			if cell != nil {
-				r.writeParts(cell.parts)
+		for column, cell := range cells {
+			if cell == nil || cell.empty() {
+				continue
 			}
+			var name []glyph
+			if column < len(header) && header[column] != nil && !cell.wide {
+				for _, part := range header[column].parts {
+					name = append(name, part.glyphs()...)
+				}
+			}
+			parts := cell.parts
+			first := parts[0]
+			switch {
+			case len(name) == 0:
+			case first.empty() || first.preformatted:
+				r.labelled(name, nil)
+			default:
+				r.labelled(name, first.glyphs())
+				parts = parts[1:]
+			}
+			r.writeParts(parts)
 		}
 		wrote = wrote || r.lines > before
 	}
+}
+
+// empty reports whether p has nothing to show.
+func (p *part) empty() bool {
+	return p.image == nil && p.table == nil && strings.TrimSpace(p.text.String()) == ""
+}
+
+func (c *htmlCell) empty() bool {
+	return !slices.ContainsFunc(c.parts, func(p *part) bool { return !p.empty() })
+}
+
+func (c *htmlCell) hasImage() bool {
+	return slices.ContainsFunc(c.parts, func(p *part) bool { return p.image != nil })
 }

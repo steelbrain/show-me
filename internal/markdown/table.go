@@ -26,21 +26,19 @@ func (r *renderer) table(n *extast.Table) {
 			rows = append(rows, row)
 		}
 	}
-	r.drawTable(header, rows, n.Alignments)
+	if !r.drawTable(header, rows, n.Alignments, make([]int, len(header))) {
+		r.tableAsList(header, rows)
+	}
 }
 
 // drawTable writes a table with as many columns as header, which can be empty
-// cells. No row may have more.
-func (r *renderer) drawTable(header tableRow, rows []tableRow, alignments []extast.Alignment) {
-	columns := len(header)
-	if columns == 0 {
-		return
-	}
-
-	widths, ok := columnWidths(append([]tableRow{header}, rows...), columns, r.available()-3*columns-1)
+// cells. No row may have more. Columns are at least as wide as code, the width of
+// their text that must not be wrapped. It reports false, without writing
+// anything, when the table does not fit.
+func (r *renderer) drawTable(header tableRow, rows []tableRow, alignments []extast.Alignment, code []int) bool {
+	widths, ok := columnWidths(append([]tableRow{header}, rows...), code, r.available()-3*len(header)-1)
 	if !ok {
-		r.tableAsList(header, rows)
-		return
+		return false
 	}
 
 	// Lines between rows are only needed to tell wrapped rows apart.
@@ -69,6 +67,7 @@ func (r *renderer) drawTable(header tableRow, rows []tableRow, alignments []exta
 		r.tableLines(row, widths, alignments)
 	}
 	r.tableRule(widths, "└", "┴", "┘")
+	return true
 }
 
 func (r *renderer) tableRow(n ast.Node, header bool) tableRow {
@@ -86,7 +85,8 @@ func (r *renderer) tableRow(n ast.Node, header bool) tableRow {
 // columnWidths fits the columns into room, taking space from the widest ones
 // first and breaking words only when nothing else is left. It reports false when
 // the columns would become too narrow.
-func columnWidths(rows []tableRow, columns int, room int) ([]int, bool) {
+func columnWidths(rows []tableRow, code []int, room int) ([]int, bool) {
+	columns := len(code)
 	widths := make([]int, columns)
 	words := make([]int, columns)
 	for _, row := range rows {
@@ -98,6 +98,7 @@ func columnWidths(rows []tableRow, columns int, room int) ([]int, bool) {
 	}
 	total := 0
 	for i := range widths {
+		words[i] = max(words[i], code[i])
 		widths[i] = min(widths[i], max(room, 1))
 		total += widths[i]
 	}
@@ -121,6 +122,11 @@ func columnWidths(rows []tableRow, columns int, room int) ([]int, bool) {
 			widest = widestWrappable
 		}
 		widths[widest]--
+	}
+	for i, width := range widths {
+		if width < code[i] {
+			return nil, false
+		}
 	}
 	return widths, true
 }
@@ -171,11 +177,6 @@ func (r *renderer) tableLines(row tableRow, widths []int, alignments []extast.Al
 // tableAsList writes each row as "header: value" lines, for tables with too many
 // columns for the width.
 func (r *renderer) tableAsList(header tableRow, rows []tableRow) {
-	bold := &attributes{style: style{bold: true}}
-	separator := []glyph{
-		{text: ":", width: 1, attrs: bold},
-		{text: " ", width: 1, lineBreak: uniseg.LineCanBreak, attrs: bold},
-	}
 	if len(rows) == 0 {
 		rows = []tableRow{nil}
 	}
@@ -184,18 +185,27 @@ func (r *renderer) tableAsList(header tableRow, rows []tableRow) {
 			r.gap = len(r.prefixes)
 		}
 		for column, name := range header {
-			var entry []glyph
-			if len(name) > 0 {
-				entry = append(entry, name...)
-				entry[len(entry)-1].lineBreak = uniseg.LineDontBreak
-				entry = append(entry, separator...)
-			}
+			var value []glyph
 			if column < len(row) {
-				entry = append(entry, row[column]...)
+				value = row[column]
 			}
-			for _, line := range wrap(entry, r.available()) {
-				r.line(paint(line))
-			}
+			r.labelled(name, value)
 		}
+	}
+}
+
+// labelled writes "name: value", or only the value when there is no name.
+func (r *renderer) labelled(name []glyph, value []glyph) {
+	var entry []glyph
+	if name = trimRight(name); len(name) > 0 {
+		bold := &attributes{style: style{bold: true}}
+		entry = append(entry, name...)
+		entry[len(entry)-1].lineBreak = uniseg.LineDontBreak
+		entry = append(entry,
+			glyph{text: ":", width: 1, attrs: bold},
+			glyph{text: " ", width: 1, lineBreak: uniseg.LineCanBreak, attrs: bold})
+	}
+	for _, line := range wrap(append(entry, value...), r.available()) {
+		r.line(paint(line))
 	}
 }
