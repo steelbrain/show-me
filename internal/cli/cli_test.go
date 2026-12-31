@@ -637,7 +637,10 @@ type fakeTerminal struct {
 	kittySupportKnown bool
 	kittySupported    bool
 	kittySupportErr   error
+	hyperlinks        bool
 }
+
+func (t fakeTerminal) SupportsHyperlinks() bool { return t.hyperlinks }
 
 func (t fakeTerminal) IsTerminal() bool {
 	return t.terminal

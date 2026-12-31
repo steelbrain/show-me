@@ -34,6 +34,9 @@ type Options struct {
 	// Link returns the absolute address a link opens, or "" when the link has no
 	// target outside the document. Nil leaves links without a target.
 	Link func(destination string) string
+	// ShowAddresses writes the address of a link after its text, for terminals
+	// where links cannot be clicked.
+	ShowAddresses bool
 	// Image prepares an image to be shown at most columns wide, and returns a
 	// function that writes it at the cursor. It returns nil when the image cannot
 	// be shown, and its description is rendered instead. Width is the requested
@@ -172,16 +175,17 @@ func (r *renderer) line(content string) {
 	r.write(out.String())
 }
 
-// nested renders the children of n behind a prefix. Containers nested past half
-// of the width get no prefix, which leaves room for their content.
-func (r *renderer) nested(n ast.Node, p prefix, tight bool, depth int) {
+// nested calls render to write the content of a container behind a prefix.
+// Containers nested past half of the width get no prefix, which leaves room for
+// their content.
+func (r *renderer) nested(p prefix, render func()) {
 	if r.indent+p.width > r.width/2 {
 		p = prefix{}
 	}
 	r.prefixes = append(r.prefixes, p)
 	r.indent += p.width
 	lists := r.htmlLists
-	r.children(n, tight, depth)
+	render()
 	// The container can end lists from outside, but not leave its own open.
 	r.htmlLists = lists[:min(len(lists), len(r.htmlLists))]
 	r.prefixes = r.prefixes[:len(r.prefixes)-1]
@@ -253,7 +257,16 @@ func (r *renderer) block(n ast.Node, depth int) {
 		r.code(r.codeLines(n))
 	case *ast.Blockquote:
 		bar := dim("│") + " "
-		r.nested(n, prefix{first: bar, rest: bar, width: 2}, false, depth)
+		kind := r.alertOf(n)
+		if kind != nil {
+			bar = (&attributes{style: style{color: kind.color}}).wrap("│") + " "
+		}
+		r.nested(prefix{first: bar, rest: bar, width: 2}, func() {
+			if kind != nil {
+				r.line((&attributes{style: kind.style()}).wrap(kind.title))
+			}
+			r.children(n, false, depth)
+		})
 	case *ast.List:
 		r.list(n, depth)
 	case *ast.HTMLBlock:
@@ -395,7 +408,9 @@ func (r *renderer) items(n ast.Node, tight bool, render func(item ast.Node)) {
 func (r *renderer) item(n ast.Node, marker string, tight bool, depth int) {
 	width := len([]rune(marker))
 	before := r.lines
-	r.nested(n, prefix{first: marker, rest: strings.Repeat(" ", width), width: width}, tight, depth+1)
+	r.nested(prefix{first: marker, rest: strings.Repeat(" ", width), width: width}, func() {
+		r.children(n, tight, depth+1)
+	})
 	if r.lines == before {
 		r.line(marker) // An empty item still has its marker.
 	}

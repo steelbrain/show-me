@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,11 +24,12 @@ import (
 const usage = `Usage:
   show-me [flags] <file> [...]
 
-Shows images, and Markdown files ending in .md or .markdown.
+Shows images, and Markdown files ending in .md or .markdown. Use - for standard input.
 
 Flags:
   -h, --help               show help
       --list-formats       list supported input formats
+      --markdown           read all inputs as Markdown, whatever their names
   -w, --width int          placement width in terminal cells, or Markdown text width
       --height int         placement height in terminal cells, or the limit for images in Markdown
       --fit                fit within terminal or explicit size while preserving aspect ratio (default true)
@@ -64,6 +66,7 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 	var (
 		help         bool
 		listFormats  bool
+		markdown     bool
 		columns      int
 		rows         int
 		fit          bool
@@ -79,6 +82,7 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 	flags.BoolVar(&help, "help", false, "show help")
 	flags.BoolVar(&help, "h", false, "show help")
 	flags.BoolVar(&listFormats, "list-formats", false, "list supported input formats")
+	flags.BoolVar(&markdown, "markdown", false, "read all inputs as Markdown, whatever their names")
 	flags.IntVar(&columns, "width", 0, "placement width in terminal cells")
 	flags.IntVar(&columns, "w", 0, "placement width in terminal cells")
 	flags.IntVar(&rows, "height", 0, "placement height in terminal cells")
@@ -139,8 +143,9 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 		}
 	}
 	if stdinPaths > 1 {
-		return errors.New("stdin image path '-' can only be used once")
+		return errors.New("stdin path '-' can only be used once")
 	}
+	readAsMarkdown := func(path string) bool { return markdown || isMarkdown(path) }
 	if terminal == nil {
 		terminal = noTerminal{}
 	}
@@ -149,7 +154,7 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 			return errors.New("stdout is not a terminal; use --force or SHOW_ME_FORCE=true to write escape sequences anyway")
 		}
 		// Markdown is mostly text, so it does not need graphics support.
-		if slices.ContainsFunc(paths, func(path string) bool { return !isMarkdown(path) }) {
+		if slices.ContainsFunc(paths, func(path string) bool { return !readAsMarkdown(path) }) {
 			supported, err := terminal.SupportsKittyGraphics()
 			if err != nil {
 				return fmt.Errorf("could not detect Kitty graphics support: %w; use --force or SHOW_ME_FORCE=true if this terminal supports Kitty graphics", err)
@@ -185,6 +190,8 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 			newline:         !noNewline,
 			terminalSize:    terminalSize,
 			hasTerminalSize: hasTerminalSize,
+			markdown:        readAsMarkdown(path),
+			hyperlinks:      terminal.SupportsHyperlinks(),
 		}
 		if err := renderPath(path, stdin, stdout, renderOpts, canShowImages); err != nil {
 			var badInput *inputError
@@ -229,10 +236,15 @@ type renderOptions struct {
 	newline         bool
 	terminalSize    TerminalSize
 	hasTerminalSize bool
+	markdown        bool
+	hyperlinks      bool // whether links are clickable
 }
 
 func renderPath(path string, stdin io.Reader, stdout io.Writer, opts renderOptions, canShowImages func() bool) error {
 	if path == "-" {
+		if opts.markdown {
+			return renderMarkdown("stdin", ".", stdin, stdout, opts, canShowImages)
+		}
 		return renderReader("stdin", stdin, stdout, opts)
 	}
 
@@ -242,8 +254,8 @@ func renderPath(path string, stdin io.Reader, stdout io.Writer, opts renderOptio
 	}
 	defer file.Close()
 
-	if isMarkdown(path) {
-		return renderMarkdown(path, file, stdout, opts, canShowImages)
+	if opts.markdown {
+		return renderMarkdown(path, filepath.Dir(path), file, stdout, opts, canShowImages)
 	}
 	return renderReader(path, file, stdout, opts)
 }

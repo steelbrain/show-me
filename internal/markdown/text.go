@@ -37,6 +37,8 @@ type style struct {
 type link struct {
 	address string
 	id      int
+	// destination is the address as written in the document.
+	destination string
 }
 
 type attributes struct {

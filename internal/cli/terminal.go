@@ -2,6 +2,8 @@ package cli
 
 import (
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/term"
@@ -21,6 +23,8 @@ type Terminal interface {
 	IsTerminal() bool
 	Size() (TerminalSize, bool)
 	SupportsKittyGraphics() (bool, error)
+	// SupportsHyperlinks reports whether links are known to be clickable.
+	SupportsHyperlinks() bool
 }
 
 type osTerminal struct {
@@ -58,6 +62,10 @@ func (t osTerminal) SupportsKittyGraphics() (bool, error) {
 	return queryKittySupport(t.file)
 }
 
+func (t osTerminal) SupportsHyperlinks() bool {
+	return !insideTerminalMultiplexer() && terminalEnvironmentSupportsHyperlinks()
+}
+
 func (noTerminal) IsTerminal() bool {
 	return false
 }
@@ -68,6 +76,10 @@ func (noTerminal) Size() (TerminalSize, bool) {
 
 func (noTerminal) SupportsKittyGraphics() (bool, error) {
 	return false, nil
+}
+
+func (noTerminal) SupportsHyperlinks() bool {
+	return false
 }
 
 // insideTerminalMultiplexer reports whether a multiplexer sits between show-me
@@ -105,6 +117,29 @@ func terminalEnvironmentSupportsKittyGraphics() bool {
 	}
 
 	return false
+}
+
+// terminalEnvironmentSupportsHyperlinks reports whether the environment identifies
+// a terminal with OSC 8 hyperlinks. There is no way to ask the terminal itself.
+func terminalEnvironmentSupportsHyperlinks() bool {
+	if terminalEnvironmentSupportsKittyGraphics() {
+		return true
+	}
+	term := os.Getenv("TERM")
+	for _, name := range []string{"alacritty", "foot", "contour", "rio"} {
+		if term == name || strings.HasPrefix(term, name+"-") || term == "xterm-"+name {
+			return true
+		}
+	}
+	if program := os.Getenv("TERM_PROGRAM"); program != "" {
+		return slices.Contains([]string{"iTerm.app", "vscode", "Hyper", "mintty", "rio", "WarpTerminal"}, program)
+	}
+	if os.Getenv("WT_SESSION") != "" { // Windows Terminal
+		return true
+	}
+	// GNOME Terminal and others based on VTE, from version 0.50.
+	version, err := strconv.Atoi(os.Getenv("VTE_VERSION"))
+	return err == nil && version >= 5000
 }
 
 func isKittyGraphicsTerminal(name string) bool {

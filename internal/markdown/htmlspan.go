@@ -129,6 +129,16 @@ func (b *builder) block(n ast.Node, depth int) {
 		if b.cell != nil {
 			b.split()
 		}
+	case *ast.Blockquote:
+		if kind := b.r.alertOf(n); kind != nil {
+			b.styled(func() {
+				b.style = kind.style()
+				b.write(kind.title)
+			})
+		}
+		for child := n.FirstChild(); child != nil; child = child.NextSibling() {
+			b.block(child, depth+1)
+		}
 	case *ast.List:
 		b.lists = append(b.lists, htmlList{ordered: n.IsOrdered(), number: n.Start})
 		for item := n.FirstChild(); item != nil; item = item.NextSibling() {

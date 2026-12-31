@@ -76,6 +76,37 @@ func TestInsideTerminalMultiplexer(t *testing.T) {
 	}
 }
 
+func TestTerminalEnvironmentSupportsHyperlinks(t *testing.T) {
+	tests := []struct {
+		name        string
+		environment map[string]string
+		want        bool
+	}{
+		{name: "unknown", environment: map[string]string{"TERM": "xterm-256color"}},
+		{name: "ghostty", environment: map[string]string{"TERM": "xterm-ghostty"}, want: true},
+		{name: "alacritty", environment: map[string]string{"TERM": "alacritty"}, want: true},
+		{name: "foot", environment: map[string]string{"TERM": "foot-extra"}, want: true},
+		{name: "iterm", environment: map[string]string{"TERM_PROGRAM": "iTerm.app"}, want: true},
+		{name: "macos terminal", environment: map[string]string{"TERM_PROGRAM": "Apple_Terminal"}},
+		{name: "windows terminal", environment: map[string]string{"WT_SESSION": "x"}, want: true},
+		{name: "windows terminal inherited", environment: map[string]string{"WT_SESSION": "x", "TERM_PROGRAM": "other"}},
+		{name: "vte", environment: map[string]string{"VTE_VERSION": "7600"}, want: true},
+		{name: "old vte", environment: map[string]string{"VTE_VERSION": "4600"}},
+		{name: "inside tmux", environment: map[string]string{"TERM": "xterm-kitty", "TMUX": "x"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearTerminalEnvironment(t)
+			for key, value := range tt.environment {
+				t.Setenv(key, value)
+			}
+			if got := (osTerminal{}).SupportsHyperlinks(); got != tt.want {
+				t.Fatalf("SupportsHyperlinks = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func clearTerminalEnvironment(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
@@ -88,6 +119,8 @@ func clearTerminalEnvironment(t *testing.T) {
 		"TMUX",
 		"STY",
 		"ZELLIJ",
+		"WT_SESSION",
+		"VTE_VERSION",
 	} {
 		t.Setenv(key, "")
 	}

@@ -49,6 +49,11 @@ func TestRenderLayout(t *testing.T) {
 		{name: "empty item", source: "- a\n-\n- c", want: "• a\n• \n• c"},
 		{name: "task list", source: "- [x] a\n- [ ] b", want: "☑ a\n☐ b"},
 		{name: "quote", source: "> a\n>\n> > b\n\nc", want: "│ a\n│\n│ │ b\n\nc"},
+		{name: "alert", source: "> [!NOTE]\n> a *b*\n>\n> c", want: "│ Note\n│ a b\n│\n│ c"},
+		{name: "alert in lower case with a separate paragraph", source: "> [!warning]  \n>\n> a", want: "│ Warning\n│ a"},
+		{name: "alert in an html table", source: "<table><tr><td>\n\n> [!TIP]\n> a\n\n</td></tr></table>", want: "┌─────┐\n│ Tip │\n│ a   │\n└─────┘"},
+		{name: "not an alert", source: "> [!NOTE] a\n\n> [!OTHER]\n> a\n\n[!NOTE]", want: "│ [!NOTE] a\n\n│ [!OTHER] a\n\n[!NOTE]"},
+		{name: "alert marker that is a link", source: "> [!NOTE]\n> a\n\n[!NOTE]: u", want: "│ !NOTE a"},
 		{name: "footnote", source: "a[^x]\n\n[^x]: Note.", want: "a[1]\n\n────────────────────\n[1] Note."},
 		{name: "front matter", source: "---\ntitle: A\n---\n# B", want: "    title: A\n\nB\n━"},
 		{name: "rule is not front matter", source: "---\nSome text\n\n---", want: strings.Repeat("─", 80) + "\n\nSome text\n\n" + strings.Repeat("─", 80)},
@@ -265,6 +270,49 @@ func TestRenderLinksImageCaption(t *testing.T) {
 	}
 }
 
+func TestRenderAlertStyle(t *testing.T) {
+	document := Parse([]byte("> [!CAUTION]\n> a"))
+	want := "\x1b[31m│\x1b[0m \x1b[1;31mCaution\x1b[0m\n\x1b[31m│\x1b[0m a"
+	for range 2 { // Rendering must not use up the marker.
+		var out strings.Builder
+		if err := document.Render(&out, Options{Width: 40}); err != nil {
+			t.Fatalf("Render returned error: %v", err)
+		}
+		if out.String() != want {
+			t.Fatalf("unexpected output:\nwant %q\n got %q", want, out.String())
+		}
+	}
+}
+
+func TestRenderShowsAddresses(t *testing.T) {
+	opts := Options{Width: 80, ShowAddresses: true, Link: func(destination string) string {
+		if strings.HasPrefix(destination, "#") {
+			return ""
+		}
+		return "file:///dir/" + destination
+	}}
+	for source, want := range map[string]string{
+		"[a](b.md), c":                           "a (b.md), c",
+		"[a](#b)":                                "a",
+		"<https://x.org> www.x.org a@b.c":        "https://x.org www.x.org a@b.c",
+		"[https://x.org](https://x.org/)":        "https://x.org",
+		"[x.org](https://evil.org)":              "x.org (https://evil.org)",
+		"![pic](a.png)":                          "[image: pic] (a.png)",
+		"[![pic](a.png)](u)":                     "[image: pic] (u)",
+		`<a href="u"><b>a</b></a> b`:             "a (u) b",
+		"<a href=u>\n\none\n\n</a>\n\ntwo":       "one\n\n(u)\n\ntwo",
+		"|A|\n|-|\n|[a](u)|":                     "┌───────┐\n│ A     │\n├───────┤\n│ a (u) │\n└───────┘",
+		"[a](u&#27;[2J)":                         "a (u\ufffd[2J)",
+		"[a **b**](u)":                           "a b (u)",
+		"<a href=u>unclosed":                     "unclosed",
+		"<table><tr><td><a href=u>a</a></table>": "┌───────┐\n│ a (u) │\n└───────┘",
+	} {
+		if got := escapeSequence.ReplaceAllString(render(t, source, opts), ""); got != want {
+			t.Errorf("%q:\nwant %q\n got %q", source, want, got)
+		}
+	}
+}
+
 func TestRenderHTMLLinkAcrossBlocks(t *testing.T) {
 	opts := Options{Width: 40, Link: func(destination string) string { return destination }}
 	linked := func(s string) string { return "\x1b]8;id=1;u\x1b\\\x1b[4;34m" + s + "\x1b[0m\x1b]8;;\x1b\\" }
@@ -329,6 +377,7 @@ func TestRenderDeepNesting(t *testing.T) {
 		strings.Repeat("<table><tr><td>", 20_000),
 		"<table>" + strings.Repeat("<tr><td colspan=1000 rowspan=1000>a", 1_000),
 		strings.Repeat("<ol><li>", 20_000),
+		strings.Repeat("<a href=u>", 20_000) + strings.Repeat("</a>", 20_000),
 		strings.Repeat("<table>\n\n", 5_000) + strings.Repeat("</table>\n\n", 5_000),
 		strings.Repeat("<a href=u>\n\nx\n\n", 5_000),
 		"<pre>" + strings.Repeat("a\n", 50_000),

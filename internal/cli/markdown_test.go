@@ -122,6 +122,33 @@ func TestRunWrapsMarkdownToWidth(t *testing.T) {
 	}
 }
 
+func TestRunReadsMarkdownFromStdinAndOtherNames(t *testing.T) {
+	path := writeMarkdown(t, "NOTES", "# Two")
+	var stdout, stderr bytes.Buffer
+
+	err := Run([]string{"--markdown", "-", path}, strings.NewReader("# One"), &stdout, &stderr,
+		fakeTerminal{terminal: true, kittySupportKnown: true})
+
+	if err != nil {
+		t.Fatalf("Run returned error: %v", err)
+	}
+	for _, want := range []string{"One", "Two"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("output missing %q: %q", want, stdout.String())
+		}
+	}
+}
+
+func TestRunShowsAddressesWithoutHyperlinks(t *testing.T) {
+	path := writeMarkdown(t, "a.md", "[a](b.md)")
+	for hyperlinks, want := range map[bool]bool{true: false, false: true} {
+		got := runMarkdown(t, fakeTerminal{terminal: true, columns: 80, rows: 24, hyperlinks: hyperlinks}, path)
+		if strings.Contains(got, "(b.md)") != want {
+			t.Fatalf("hyperlinks %v: unexpected output %q", hyperlinks, got)
+		}
+	}
+}
+
 func TestRunRejectsMarkdownOverByteLimit(t *testing.T) {
 	path := writeMarkdown(t, "a.md", "12345")
 	for limit, wantError := range map[string]bool{"4": true, "5": false} {

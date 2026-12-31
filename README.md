@@ -38,9 +38,10 @@ show-me --no-center sprite.png
 show-me --background white transparent-logo.png
 cat image.ppm | show-me -
 show-me README.md
+cat notes.txt | show-me --markdown -
 ```
 
-Use `-` to read one image from standard input. By default, `show-me` refuses to
+Use `-` to read one image, or Markdown with `--markdown`, from standard input. By default, `show-me` refuses to
 write escape sequences when stdout is not a terminal or when the terminal
 does not report Kitty graphics support. Markdown files need a terminal, but not
 graphics support. Use `--force` when intentionally piping
@@ -57,14 +58,15 @@ are not supported.
 ## Markdown
 
 Files ending in `.md` or `.markdown` are rendered as GitHub Flavored Markdown:
-headings, lists, task lists, tables, quotes, code blocks, footnotes, and common
-HTML tags. Standard input is always read as an image.
+headings, lists, task lists, tables, quotes, alerts such as `> [!NOTE]`, code
+blocks, footnotes, and common HTML tags. Use `--markdown` for standard input and
+for files with other names.
 
 - Text wraps to the terminal width, or to `--width` if that is smaller. Code is
   not wrapped, so it can be copied in one piece.
 - Links are clickable in terminals that support OSC 8 hyperlinks, including
-  Kitty, WezTerm, and Ghostty. Relative links open the local file. Other terminals
-  show the link text without its address.
+  Kitty, WezTerm, and Ghostty. Relative links open the local file. In terminals
+  that are not known to support them, the address follows the link text.
 - Tables shrink to fit by wrapping their cells. A table with too many columns for
   the width is written as a list of `header: value` lines. So are HTML tables that
   have images, or code that does not fit.
@@ -83,6 +85,7 @@ show-me [flags] <file> [...]
 
 -h, --help               show help
     --list-formats       list supported input formats
+    --markdown           read all inputs as Markdown, whatever their names
 -w, --width int          placement width in terminal cells, or Markdown text width
     --height int         placement height in terminal cells, or the limit for images in Markdown
     --fit                fit within terminal or explicit size while preserving aspect ratio (default true)

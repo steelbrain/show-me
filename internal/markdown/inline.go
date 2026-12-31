@@ -70,6 +70,13 @@ type openTag struct {
 	name  string
 	style style
 	link  link
+	start position
+}
+
+// position is a place in the collected text.
+type position struct {
+	part   *part
+	offset int
 }
 
 func (r *renderer) newBuilder() *builder {
@@ -218,17 +225,15 @@ func (b *builder) inline(n ast.Node, depth int) {
 			b.children(n, depth)
 		})
 	case *ast.Link:
-		b.styled(func() {
-			b.startLink(b.r.decode(n.Destination))
+		b.linked(b.r.decode(n.Destination), func() {
 			b.children(n, depth)
 		})
 	case *ast.AutoLink:
-		b.styled(func() {
-			destination := string(n.URL(source))
-			if n.AutoLinkType == ast.AutoLinkEmail && !strings.HasPrefix(strings.ToLower(destination), "mailto:") {
-				destination = "mailto:" + destination
-			}
-			b.startLink(destination)
+		destination := string(n.URL(source))
+		if n.AutoLinkType == ast.AutoLinkEmail && !strings.HasPrefix(strings.ToLower(destination), "mailto:") {
+			destination = "mailto:" + destination
+		}
+		b.linked(destination, func() {
 			b.addText(string(n.Label(source)))
 		})
 	case *ast.Image:
@@ -259,6 +264,45 @@ func (b *builder) styled(f func()) {
 	b.openTags = b.openTags[:min(open, len(b.openTags))]
 }
 
+// linked runs f to add the text of a link.
+func (b *builder) linked(destination string, f func()) {
+	var added link
+	start := b.position()
+	b.styled(func() {
+		b.startLink(destination)
+		added = b.link
+		f()
+	})
+	b.addAddress(added, start)
+}
+
+func (b *builder) position() position {
+	return position{part: b.current, offset: b.current.text.Len()}
+}
+
+// addAddress adds the address of a link that has ended, unless the text since
+// start already is the address.
+func (b *builder) addAddress(l link, start position) {
+	if !b.r.opts.ShowAddresses || b.plain || l == (link{}) {
+		return
+	}
+	short := func(address string) string {
+		address = strings.TrimSpace(address)
+		for _, scheme := range []string{"https://", "http://", "mailto:"} {
+			address = strings.TrimPrefix(address, scheme)
+		}
+		return strings.TrimSuffix(address, "/")
+	}
+	if start.part == b.current && short(b.current.text.String()[start.offset:]) == short(l.destination) {
+		return
+	}
+	b.styled(func() {
+		b.style = style{dim: true}
+		b.link = link{}
+		b.addText(" (" + l.destination + ")")
+	})
+}
+
 func (b *builder) startLink(destination string) {
 	b.setLink(b.r.newLink(destination))
 }
@@ -280,7 +324,7 @@ func (r *renderer) newLink(destination string) link {
 		return link{}
 	}
 	r.links++
-	return link{address: address, id: r.links}
+	return link{address: address, id: r.links, destination: destination}
 }
 
 func (b *builder) image(destination string, description string, width int) {
@@ -311,12 +355,12 @@ func (b *builder) image(destination string, description string, width int) {
 			description = path.Base(destination)
 		}
 	}
-	b.styled(func() {
-		if b.link == (link{}) {
-			b.startLink(destination)
-		}
-		b.addText("[image: " + description + "]")
-	})
+	add := func() { b.addText("[image: " + description + "]") }
+	if b.link == (link{}) {
+		b.linked(destination, add)
+	} else {
+		add()
+	}
 }
 
 // html adds the text, links, and images in a piece of HTML, and drops the rest.
@@ -367,7 +411,7 @@ func (b *builder) startTag(token xhtml.Token) {
 		return
 	}
 
-	saved := openTag{name: token.Data, style: b.style, link: b.link}
+	saved := openTag{name: token.Data, style: b.style, link: b.link, start: b.position()}
 	switch token.Data {
 	case "br":
 		b.newline()
@@ -451,8 +495,12 @@ func (b *builder) endTag(name string) {
 	}
 	for i := len(b.openTags) - 1; i >= 0; i-- {
 		if b.openTags[i].name == name {
-			b.style, b.link = b.openTags[i].style, b.openTags[i].link
+			tag, ended := b.openTags[i], b.link
+			b.style, b.link = tag.style, tag.link
 			b.openTags = b.openTags[:i]
+			if name == "a" {
+				b.addAddress(ended, tag.start)
+			}
 			break
 		}
 	}

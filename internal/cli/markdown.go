@@ -36,12 +36,12 @@ func supportedFormats() []string {
 	return formats
 }
 
-// renderMarkdown writes a Markdown file as styled text. canShowImages is only
-// called when the file has a local image.
-func renderMarkdown(path string, file io.Reader, stdout io.Writer, opts renderOptions, canShowImages func() bool) error {
-	source, err := readMarkdown(file, opts.decode.MaxBytes)
+// renderMarkdown writes Markdown as styled text. Relative links and images start
+// from directory. canShowImages is only called when there is a local image.
+func renderMarkdown(label string, directory string, r io.Reader, stdout io.Writer, opts renderOptions, canShowImages func() bool) error {
+	source, err := readMarkdown(r, opts.decode.MaxBytes)
 	if err != nil {
-		return newInputError(path, err)
+		return newInputError(label, err)
 	}
 	document := markdown.Parse(source)
 
@@ -51,7 +51,6 @@ func renderMarkdown(path string, file io.Reader, stdout io.Writer, opts renderOp
 	context.AfterFunc(ctx, stop)
 
 	// Links must be absolute, because the terminal does not know the directory.
-	directory := filepath.Dir(path)
 	if absolute, err := filepath.Abs(directory); err == nil {
 		directory = absolute
 	}
@@ -60,6 +59,7 @@ func renderMarkdown(path string, file io.Reader, stdout io.Writer, opts renderOp
 		Link: func(destination string) string {
 			return linkAddress(directory, destination)
 		},
+		ShowAddresses: !opts.hyperlinks,
 		Image: func(destination string, width int, columns int) func() error {
 			path, ok := localPath(directory, destination)
 			if !ok {
@@ -74,7 +74,7 @@ func renderMarkdown(path string, file io.Reader, stdout io.Writer, opts renderOp
 	case errors.Is(err, context.Canceled):
 		return ErrInterrupted
 	default:
-		return fmt.Errorf("%s: %w", path, err)
+		return fmt.Errorf("%s: %w", label, err)
 	}
 }
 

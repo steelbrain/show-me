@@ -7,9 +7,10 @@ All notable changes to this project are documented here.
 ### Added
 
 - Render Markdown files ending in `.md` or `.markdown` as styled text, with
-  clickable links, tables, task lists, code blocks, footnotes, and inline local
-  images. This works in terminals without Kitty graphics support too, with image
+  clickable links, tables, task lists, alerts, code blocks, footnotes, and inline
+  local images. This works in terminals without Kitty graphics support too, with image
   descriptions in place of the images.
+- `--markdown` to read standard input, or files with other names, as Markdown.
 
 ## v1.1.0
 
