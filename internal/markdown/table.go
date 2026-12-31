@@ -1,0 +1,195 @@
+package markdown
+
+import (
+	"strings"
+
+	"github.com/rivo/uniseg"
+	"github.com/yuin/goldmark/ast"
+	extast "github.com/yuin/goldmark/extension/ast"
+)
+
+// minColumn is the narrowest column worth drawing. Tables that need narrower ones
+// are written as a list of rows.
+const minColumn = 3
+
+type tableRow [][]glyph
+
+func (r *renderer) table(n *extast.Table) {
+	var header tableRow
+	var rows []tableRow
+	for child := n.FirstChild(); child != nil; child = child.NextSibling() {
+		_, isHeader := child.(*extast.TableHeader)
+		row := r.tableRow(child, isHeader)
+		if isHeader {
+			header = row
+		} else {
+			rows = append(rows, row)
+		}
+	}
+	columns := len(header)
+	if columns == 0 {
+		return
+	}
+
+	widths, ok := columnWidths(append([]tableRow{header}, rows...), columns, r.available()-3*columns-1)
+	if !ok {
+		r.tableAsList(header, rows)
+		return
+	}
+
+	// Lines between rows are only needed to tell wrapped rows apart.
+	separate := false
+	for _, row := range rows {
+		for i, cell := range row {
+			separate = separate || len(wrap(cell, widths[i])) > 1
+		}
+	}
+
+	r.tableRule(widths, "┌", "┬", "┐")
+	hasHeader := false
+	for _, cell := range header {
+		hasHeader = hasHeader || len(cell) > 0
+	}
+	if hasHeader {
+		r.tableLines(header, widths, n.Alignments)
+		if len(rows) > 0 {
+			r.tableRule(widths, "├", "┼", "┤")
+		}
+	}
+	for i, row := range rows {
+		if i > 0 && separate {
+			r.tableRule(widths, "├", "┼", "┤")
+		}
+		r.tableLines(row, widths, n.Alignments)
+	}
+	r.tableRule(widths, "└", "┴", "┘")
+}
+
+func (r *renderer) tableRow(n ast.Node, header bool) tableRow {
+	var row tableRow
+	for cell := n.FirstChild(); cell != nil; cell = cell.NextSibling() {
+		b := r.newBuilder()
+		b.inTable = true
+		b.style.bold = header
+		b.children(cell, 0)
+		row = append(row, b.current.glyphs())
+	}
+	return row
+}
+
+// columnWidths fits the columns into room, taking space from the widest ones
+// first and breaking words only when nothing else is left. It reports false when
+// the columns would become too narrow.
+func columnWidths(rows []tableRow, columns int, room int) ([]int, bool) {
+	widths := make([]int, columns)
+	words := make([]int, columns)
+	for _, row := range rows {
+		for i, cell := range row {
+			natural, word := naturalWidth(cell)
+			widths[i] = max(widths[i], natural, 1)
+			words[i] = max(words[i], word, minColumn)
+		}
+	}
+	total := 0
+	for i := range widths {
+		widths[i] = min(widths[i], max(room, 1))
+		total += widths[i]
+	}
+	if total <= room {
+		return widths, true
+	}
+	if room < columns*minColumn {
+		return nil, false
+	}
+	for ; total > room; total-- {
+		widest, widestWrappable := 0, -1
+		for i, width := range widths {
+			if width > widths[widest] {
+				widest = i
+			}
+			if width > words[i] && (widestWrappable < 0 || width > widths[widestWrappable]) {
+				widestWrappable = i
+			}
+		}
+		if widestWrappable >= 0 {
+			widest = widestWrappable
+		}
+		widths[widest]--
+	}
+	return widths, true
+}
+
+func (r *renderer) tableRule(widths []int, left string, middle string, right string) {
+	segments := make([]string, len(widths))
+	for i, width := range widths {
+		segments[i] = strings.Repeat("─", width+2)
+	}
+	r.line(dim(left + strings.Join(segments, middle) + right))
+}
+
+func (r *renderer) tableLines(row tableRow, widths []int, alignments []extast.Alignment) {
+	cells := make([][][]glyph, len(widths))
+	height := 1
+	for i := range min(len(row), len(widths)) {
+		cells[i] = wrap(row[i], widths[i])
+		height = max(height, len(cells[i]))
+	}
+	bar := dim("│")
+	for y := range height {
+		var out strings.Builder
+		out.WriteString(bar)
+		for i, width := range widths {
+			var line []glyph
+			if y < len(cells[i]) {
+				line = cells[i][y]
+			}
+			space := max(width-lineWidth(line), 0)
+			left := 0
+			if i < len(alignments) {
+				switch alignments[i] {
+				case extast.AlignRight:
+					left = space
+				case extast.AlignCenter:
+					left = space / 2
+				}
+			}
+			out.WriteString(strings.Repeat(" ", left+1))
+			out.WriteString(paint(line))
+			out.WriteString(strings.Repeat(" ", space-left+1))
+			out.WriteString(bar)
+		}
+		r.line(out.String())
+	}
+}
+
+// tableAsList writes each row as "header: value" lines, for tables with too many
+// columns for the width.
+func (r *renderer) tableAsList(header tableRow, rows []tableRow) {
+	bold := &attributes{style: style{bold: true}}
+	separator := []glyph{
+		{text: ":", width: 1, attrs: bold},
+		{text: " ", width: 1, lineBreak: uniseg.LineCanBreak, attrs: bold},
+	}
+	if len(rows) == 0 {
+		rows = []tableRow{nil}
+	}
+	for i, row := range rows {
+		if i > 0 {
+			r.gap = len(r.prefixes)
+		}
+		for column, name := range header {
+			var entry []glyph
+			if len(name) > 0 {
+				entry = append(entry, name...)
+				entry[len(entry)-1].lineBreak = uniseg.LineDontBreak
+				entry = append(entry, separator...)
+			}
+			if column < len(row) {
+				entry = append(entry, row[column]...)
+			}
+			for _, line := range wrap(entry, r.available()) {
+				r.line(paint(line))
+			}
+		}
+	}
+}
