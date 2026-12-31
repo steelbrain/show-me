@@ -1,8 +1,8 @@
 # show-me Agent Instructions
 
 Follow these instructions when working in this repository. They are specific to
-`github.com/steelbrain/show-me`, a small Go CLI that displays local images
-inline in Kitty graphics protocol compatible terminals.
+`github.com/steelbrain/show-me`, a small Go CLI that displays local images and
+Markdown files inline in Kitty graphics protocol compatible terminals.
 
 ## Project Shape
 
@@ -15,6 +15,8 @@ inline in Kitty graphics protocol compatible terminals.
 - `internal/kitty` owns Kitty graphics protocol output and support probing.
 - `internal/ico`, `internal/pnm`, and `internal/tga` are local image decoders.
   Keep parser changes deterministic and covered with focused package tests.
+- `internal/markdown` parses Markdown and lays it out as styled terminal text. It
+  does not touch files or the terminal: `internal/cli` resolves links and images.
 - Public behavior is documented in `README.md`; release history is summarized in
   `CHANGELOG.md`.
 
@@ -37,7 +39,10 @@ inline in Kitty graphics protocol compatible terminals.
 - Do not shell out to terminal-specific tools. Terminal support must remain
   internal to this binary.
 - Preserve safe defaults: non-terminal stdout and unsupported terminals must be
-  rejected unless `--force` or `SHOW_ME_FORCE=true` is set.
+  rejected unless `--force` or `SHOW_ME_FORCE=true` is set. Markdown does not need
+  graphics support; its images fall back to their descriptions.
+- Text from a Markdown file must pass through `sanitize` or `escapeAddress` in
+  `internal/markdown` before it is written.
 - Preserve defensive input handling. Decode untrusted input only after byte and
   pixel limits have been applied.
 - Keep ordinary tests independent of a real terminal by using fakes around the

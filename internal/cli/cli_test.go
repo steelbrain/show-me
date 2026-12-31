@@ -63,7 +63,7 @@ func TestRunListFormats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run returned error: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "webp") || !strings.Contains(stdout.String(), "ppm") {
+	if !strings.Contains(stdout.String(), "webp") || !strings.Contains(stdout.String(), "\nmd\n") {
 		t.Fatalf("format list missing expected formats: %q", stdout.String())
 	}
 }
@@ -76,7 +76,7 @@ func TestRunRejectsMissingPath(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected missing path error")
 	}
-	if !strings.Contains(err.Error(), "image path") {
+	if !strings.Contains(err.Error(), "image or Markdown path") {
 		t.Fatalf("expected image path error, got %v", err)
 	}
 }

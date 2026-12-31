@@ -10,8 +10,10 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/steelbrain/show-me/internal/imgdecode"
@@ -19,25 +21,27 @@ import (
 )
 
 const usage = `Usage:
-  show-me [flags] <image> [...]
+  show-me [flags] <file> [...]
+
+Shows images, and Markdown files ending in .md or .markdown.
 
 Flags:
   -h, --help               show help
       --list-formats       list supported input formats
-  -w, --width int          placement width in terminal cells
-      --height int         placement height in terminal cells
+  -w, --width int          placement width in terminal cells, or Markdown text width
+      --height int         placement height in terminal cells, or the limit for images in Markdown
       --fit                fit within terminal or explicit size while preserving aspect ratio (default true)
       --no-fit             disable automatic aspect-preserving fit
       --center             center placement horizontally when terminal size is known (default true)
       --no-center          disable horizontal centering
       --background string  background for transparent pixels: none, white, black, name, or hex (default "none")
-      --force              skip terminal checks and write image escape sequences anyway
-      --no-newline         do not print a newline after each image
+      --force              skip terminal checks and write escape sequences anyway
+      --no-newline         do not print a newline after each file
       --no-cursor-move     ask the terminal not to move the cursor after placement
 
 Environment:
-  SHOW_ME_FORCE=true       skip terminal checks and write image escape sequences anyway
-  SHOW_ME_MAX_BYTES=n      maximum input bytes per image (default 104857600)
+  SHOW_ME_FORCE=true       skip terminal checks and write escape sequences anyway
+  SHOW_ME_MAX_BYTES=n      maximum input bytes per file (default 104857600)
   SHOW_ME_MAX_PIXELS=n     maximum decoded pixels per image (default 64000000)
 `
 
@@ -47,8 +51,8 @@ const (
 	envMaxPixels = "SHOW_ME_MAX_PIXELS"
 )
 
-// ErrInterrupted reports that a signal stopped show-me while it was writing an
-// image. The output has been ended cleanly.
+// ErrInterrupted reports that a signal stopped show-me while it was writing a
+// file. The output has been ended cleanly.
 var ErrInterrupted = errors.New("interrupted")
 
 // Run executes the show-me command.
@@ -83,8 +87,8 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 	flags.BoolVar(&center, "center", true, "center placement horizontally when terminal size is known")
 	flags.BoolVar(&noCenter, "no-center", false, "disable horizontal centering")
 	flags.StringVar(&background, "background", "none", "background for transparent pixels: none, white, black, name, or hex")
-	flags.BoolVar(&force, "force", false, "skip terminal checks and write image escape sequences anyway")
-	flags.BoolVar(&noNewline, "no-newline", false, "do not print a newline after each image")
+	flags.BoolVar(&force, "force", false, "skip terminal checks and write escape sequences anyway")
+	flags.BoolVar(&noNewline, "no-newline", false, "do not print a newline after each file")
 	flags.BoolVar(&noCursorMove, "no-cursor-move", false, "ask the terminal not to move the cursor")
 	flags.Usage = func() {
 		fmt.Fprint(stderr, usage)
@@ -105,7 +109,7 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 		return nil
 	}
 	if listFormats {
-		fmt.Fprintln(stdout, strings.Join(imgdecode.SupportedFormats(), "\n"))
+		fmt.Fprintln(stdout, strings.Join(supportedFormats(), "\n"))
 		return nil
 	}
 	forceFromEnv, err := envBool(envForce)
@@ -126,7 +130,7 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 	}
 	decodeOpts.Background = parsedBackground
 	if len(paths) == 0 {
-		return errors.New("at least one image path is required")
+		return errors.New("at least one image or Markdown path is required")
 	}
 	stdinPaths := 0
 	for _, path := range paths {
@@ -142,16 +146,26 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 	}
 	if !force {
 		if !terminal.IsTerminal() {
-			return errors.New("stdout is not a terminal; use --force or SHOW_ME_FORCE=true to write image escape sequences anyway")
+			return errors.New("stdout is not a terminal; use --force or SHOW_ME_FORCE=true to write escape sequences anyway")
 		}
-		supported, err := terminal.SupportsKittyGraphics()
-		if err != nil {
-			return fmt.Errorf("could not detect Kitty graphics support: %w; use --force or SHOW_ME_FORCE=true if this terminal supports Kitty graphics", err)
-		}
-		if !supported {
-			return errors.New("terminal does not report Kitty graphics support; use --force or SHOW_ME_FORCE=true if this terminal supports Kitty graphics")
+		// Markdown is mostly text, so it does not need graphics support.
+		if slices.ContainsFunc(paths, func(path string) bool { return !isMarkdown(path) }) {
+			supported, err := terminal.SupportsKittyGraphics()
+			if err != nil {
+				return fmt.Errorf("could not detect Kitty graphics support: %w; use --force or SHOW_ME_FORCE=true if this terminal supports Kitty graphics", err)
+			}
+			if !supported {
+				return errors.New("terminal does not report Kitty graphics support; use --force or SHOW_ME_FORCE=true if this terminal supports Kitty graphics")
+			}
 		}
 	}
+	canShowImages := sync.OnceValue(func() bool {
+		if force {
+			return true
+		}
+		supported, err := terminal.SupportsKittyGraphics()
+		return err == nil && supported
+	})
 
 	basePlacement := kitty.Placement{
 		Columns:      columns,
@@ -172,7 +186,7 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, ter
 			terminalSize:    terminalSize,
 			hasTerminalSize: hasTerminalSize,
 		}
-		if err := renderPath(path, stdin, stdout, renderOpts); err != nil {
+		if err := renderPath(path, stdin, stdout, renderOpts, canShowImages); err != nil {
 			var badInput *inputError
 			if errors.As(err, &badInput) {
 				failed = append(failed, err)
@@ -217,7 +231,7 @@ type renderOptions struct {
 	hasTerminalSize bool
 }
 
-func renderPath(path string, stdin io.Reader, stdout io.Writer, opts renderOptions) error {
+func renderPath(path string, stdin io.Reader, stdout io.Writer, opts renderOptions, canShowImages func() bool) error {
 	if path == "-" {
 		return renderReader("stdin", stdin, stdout, opts)
 	}
@@ -228,6 +242,9 @@ func renderPath(path string, stdin io.Reader, stdout io.Writer, opts renderOptio
 	}
 	defer file.Close()
 
+	if isMarkdown(path) {
+		return renderMarkdown(path, file, stdout, opts, canShowImages)
+	}
 	return renderReader(path, file, stdout, opts)
 }
 

@@ -1,11 +1,12 @@
 # show-me
 
-Show local images directly in your terminal.
+Show local images and Markdown files directly in your terminal.
 
 `show-me` is a small Go command-line tool for terminals that support the Kitty
 graphics protocol, including Kitty, WezTerm, and Ghostty. Point it at an image
 file and it decodes the image locally, fits it to your terminal, and writes the
-terminal graphics escape sequences itself.
+terminal graphics escape sequences itself. Markdown files are rendered as styled
+text with their images inline.
 
 ![show-me rendering the Blue Marble image in a terminal](docs/demo.png)
 
@@ -36,11 +37,13 @@ show-me --width 60 diagram.tiff
 show-me --no-center sprite.png
 show-me --background white transparent-logo.png
 cat image.ppm | show-me -
+show-me README.md
 ```
 
 Use `-` to read one image from standard input. By default, `show-me` refuses to
-write image escape sequences when stdout is not a terminal or when the terminal
-does not report Kitty graphics support. Use `--force` when intentionally piping
+write escape sequences when stdout is not a terminal or when the terminal
+does not report Kitty graphics support. Markdown files need a terminal, but not
+graphics support. Use `--force` when intentionally piping
 or capturing output, or when the support probe is wrong for a Kitty-compatible
 terminal.
 
@@ -51,27 +54,47 @@ HEIC, JPEG, and TIFF images are turned upright using their stored orientation.
 Animated GIFs show their first frame. Animated WebP and color-mapped TGA files
 are not supported.
 
+## Markdown
+
+Files ending in `.md` or `.markdown` are rendered as GitHub Flavored Markdown:
+headings, lists, task lists, tables, quotes, code blocks, footnotes, and common
+HTML tags. Standard input is always read as an image.
+
+- Text wraps to the terminal width, or to `--width` if that is smaller. Code is
+  not wrapped, so it can be copied in one piece.
+- Links are clickable in terminals that support OSC 8 hyperlinks, including
+  Kitty, WezTerm, and Ghostty. Relative links open the local file. Other terminals
+  show the link text without its address.
+- Tables shrink to fit by wrapping their cells. A table with too many columns for
+  the width is written as a list of `header: value` lines.
+- Local images are shown at their own size, or at the `width` of an HTML `<img>`,
+  and shrunk to fit the terminal and `--height`. `--background` applies to them.
+- Images inside tables, remote images, and images that cannot be read are replaced
+  by their description. `show-me` never downloads anything.
+
+The other placement flags do not affect Markdown.
+
 ## Options
 
 ```text
-show-me [flags] <image> [...]
+show-me [flags] <file> [...]
 
 -h, --help               show help
     --list-formats       list supported input formats
--w, --width int          placement width in terminal cells
-    --height int         placement height in terminal cells
+-w, --width int          placement width in terminal cells, or Markdown text width
+    --height int         placement height in terminal cells, or the limit for images in Markdown
     --fit                fit within terminal or explicit size while preserving aspect ratio (default true)
     --no-fit             disable automatic aspect-preserving fit
     --center             center placement horizontally when terminal size is known (default true)
     --no-center          disable horizontal centering
     --background string  background for transparent pixels: none, white, black, name, or hex (default "none")
-    --force              skip terminal checks and write image escape sequences anyway
-    --no-newline         do not print a newline after each image
+    --force              skip terminal checks and write escape sequences anyway
+    --no-newline         do not print a newline after each file
     --no-cursor-move     ask the terminal not to move the cursor after placement
 ```
 
-Flags can come before or after image paths. Put `--` before file names that start
-with `-`. If one image cannot be read, the others are still shown and `show-me`
+Flags can come before or after file paths. Put `--` before file names that start
+with `-`. If one file cannot be read, the others are still shown and `show-me`
 exits with an error.
 
 With `--fit` enabled, `show-me` decodes each image before choosing placement. If
@@ -96,8 +119,8 @@ composite transparent images over a background.
 ## Environment
 
 ```text
-SHOW_ME_FORCE=true       skip terminal checks and write image escape sequences anyway
-SHOW_ME_MAX_BYTES=n      maximum input bytes per image (default 104857600)
+SHOW_ME_FORCE=true       skip terminal checks and write escape sequences anyway
+SHOW_ME_MAX_BYTES=n      maximum input bytes per file (default 104857600)
 SHOW_ME_MAX_PIXELS=n     maximum decoded pixels per image (default 64000000)
 ```
 
@@ -107,11 +130,13 @@ data `show-me` reads and how large an image may expand after decoding.
 ## Safety
 
 - No shell-outs to terminal-specific tools.
-- Refuses non-terminal stdout and terminals that do not report Kitty graphics
-  support unless `--force` or `SHOW_ME_FORCE=true` is set.
+- Refuses non-terminal stdout, and refuses to show image files in terminals that
+  do not report Kitty graphics support, unless `--force` or `SHOW_ME_FORCE=true` is set.
 - Limits input size with `SHOW_ME_MAX_BYTES` (default 100 MiB).
 - Limits decoded dimensions with `SHOW_ME_MAX_PIXELS` (default 64,000,000
   pixels).
+- Replaces control characters in Markdown files, so they cannot send commands to
+  the terminal.
 - Sends direct Kitty graphics chunks no larger than 4096 base64 bytes.
 
 ## Development
