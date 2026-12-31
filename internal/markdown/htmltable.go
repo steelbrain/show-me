@@ -30,7 +30,7 @@ type htmlTable struct {
 	// outside collects text that is not in a cell, such as a caption.
 	outside *part
 	// addresses are written below the table.
-	addresses []string
+	addresses []tableAddress
 	nested    int // open tables inside a cell, which are written as text
 
 	// The state to restore for each cell and after the table.
@@ -194,6 +194,7 @@ func (b *builder) endTable() {
 }
 
 func (r *renderer) htmlTable(t *htmlTable) {
+	defer r.tableAddresses(t.addresses)
 	columns := 0
 	filled := 0 // rows up to the last one with content
 	images := false
@@ -215,7 +216,6 @@ func (r *renderer) htmlTable(t *htmlTable) {
 	if filled == 0 {
 		return
 	}
-	defer r.tableAddresses(t.addresses)
 	// The terminal places images, so they cannot be part of a line of text.
 	if images {
 		r.htmlTableAsList(t)

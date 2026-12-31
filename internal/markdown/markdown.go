@@ -128,7 +128,9 @@ type renderer struct {
 	gap   int
 	links int // used to number links
 	// addresses are those of the links in the current table, with their text.
-	addresses []string
+	addresses []tableAddress
+	// cutLinks are the links, by number, whose text continues on another line.
+	cutLinks map[int]bool
 	// htmlLists are the HTML lists left open by earlier blocks of the same
 	// container. Blank lines split a list into several blocks.
 	htmlLists []htmlList
@@ -329,7 +331,7 @@ func (r *renderer) writeParts(parts []*part) int {
 		if part.preformatted {
 			width, indent = math.MaxInt, codeIndent
 		}
-		for _, line := range wrap(part.glyphs(), width) {
+		for _, line := range r.wrap(part.glyphs(), width) {
 			widest = max(widest, lineWidth(line))
 			if len(line) == 0 {
 				r.line("")

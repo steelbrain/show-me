@@ -292,6 +292,7 @@ func TestRenderShowsAddresses(t *testing.T) {
 		return "file:///dir/" + destination
 	}}
 	for source, want := range map[string]string{
+		"<table>\n<p><a href=\"u\">t</a></p>\n</table>":                                "t\nt: u",
 		"![pic](data:image/png;base64,AAAA)":                                           "[image: pic]",
 		"|[a](u) [a](u)|[u](u)|\n|-|-|\n|[b](v&#27;)||\n\n[c](w)":                      "┌─────┬───┐\n│ a a │ u │\n├─────┼───┤\n│ b   │   │\n└─────┴───┘\na: u\nb: v\ufffd\n\nc (w)",
 		"<table><tr><td><a href=u>a</a></table><table><tr><td><a href=v>b</a></table>": "┌───┐\n│ a │\n└───┘\na: u\n┌───┐\n│ b │\n└───┘\nb: v",
@@ -313,6 +314,16 @@ func TestRenderShowsAddresses(t *testing.T) {
 		if got := escapeSequence.ReplaceAllString(render(t, source, opts), ""); got != want {
 			t.Errorf("%q:\nwant %q\n got %q", source, want, got)
 		}
+	}
+}
+
+func TestRenderShowsAddressesCutByTable(t *testing.T) {
+	opts := Options{Width: 17, ShowAddresses: true, Link: func(destination string) string { return destination }}
+	source := "|A|B|\n|-|-|\n|https://x.org/ab|u@v.w|"
+	want := "┌───────┬───────┐\n│ A     │ B     │\n├───────┼───────┤\n│ https │ u@v.w │\n│ ://x. │       │\n│ org/a │       │\n│ b     │       │\n" +
+		"└───────┴───────┘\nhttps://x.org/ab"
+	if got := escapeSequence.ReplaceAllString(render(t, source, opts), ""); got != want {
+		t.Fatalf("unexpected output:\nwant %q\n got %q", want, got)
 	}
 }
 

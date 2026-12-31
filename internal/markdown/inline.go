@@ -299,6 +299,9 @@ func (b *builder) addAddress(l link, start position) {
 		text = text[start.offset:]
 	} // Otherwise an image started a new part, which has only its caption.
 	if short(text) == short(l.destination) {
+		if b.inTable {
+			b.r.addresses = append(b.r.addresses, tableAddress{line: sanitize(l.destination), onlyIfCut: l.id})
+		}
 		return
 	}
 	if b.inTable {
@@ -306,7 +309,7 @@ func (b *builder) addAddress(l link, start position) {
 		if name != "" {
 			name += ": "
 		}
-		b.r.addresses = append(b.r.addresses, name+sanitize(l.destination))
+		b.r.addresses = append(b.r.addresses, tableAddress{line: name + sanitize(l.destination)})
 		return
 	}
 	b.styled(func() {

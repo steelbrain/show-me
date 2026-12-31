@@ -33,16 +33,43 @@ func (r *renderer) table(n *extast.Table) {
 	r.addresses = nil
 }
 
+// tableAddress is a line below a table with the address of a link in it.
+type tableAddress struct {
+	line string
+	// onlyIfCut is the number of a link that shows its address in the table, or 0.
+	// It needs the line only if its text did not fit.
+	onlyIfCut int
+}
+
 // tableAddresses writes the addresses of the links in a table below it. They are
 // not wrapped, so that they can be copied.
-func (r *renderer) tableAddresses(addresses []string) {
+func (r *renderer) tableAddresses(addresses []tableAddress) {
 	written := make(map[string]bool)
 	for _, address := range addresses {
-		if !written[address] {
-			r.line(dim(address))
-			written[address] = true
+		if written[address.line] || address.onlyIfCut != 0 && !r.cutLinks[address.onlyIfCut] {
+			continue
+		}
+		r.line(dim(address.line))
+		written[address.line] = true
+	}
+}
+
+// wrap is like the function wrap, and remembers the links that it cuts.
+func (r *renderer) wrap(glyphs []glyph, width int) [][]glyph {
+	lines := wrap(glyphs, width)
+	for i := 1; i < len(lines); i++ {
+		if len(lines[i-1]) == 0 || len(lines[i]) == 0 {
+			continue
+		}
+		id := lines[i][0].attrs.link.id
+		if id != 0 && id == lines[i-1][len(lines[i-1])-1].attrs.link.id {
+			if r.cutLinks == nil {
+				r.cutLinks = make(map[int]bool)
+			}
+			r.cutLinks[id] = true
 		}
 	}
+	return lines
 }
 
 // drawTable writes a table with as many columns as header, which can be empty
@@ -160,7 +187,7 @@ func (r *renderer) tableLines(row tableRow, widths []int, alignments []extast.Al
 	cells := make([][][]glyph, len(widths))
 	height := 1
 	for i := range min(len(row), len(widths)) {
-		cells[i] = wrap(row[i], widths[i])
+		cells[i] = r.wrap(row[i], widths[i])
 		height = max(height, len(cells[i]))
 	}
 	bar := dim("│")
@@ -222,7 +249,7 @@ func (r *renderer) labelled(name []glyph, value []glyph) {
 			glyph{text: ":", width: 1, attrs: bold},
 			glyph{text: " ", width: 1, lineBreak: uniseg.LineCanBreak, attrs: bold})
 	}
-	for _, line := range wrap(append(entry, value...), r.available()) {
+	for _, line := range r.wrap(append(entry, value...), r.available()) {
 		r.line(paint(line))
 	}
 }
