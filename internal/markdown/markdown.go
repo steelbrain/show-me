@@ -124,6 +124,9 @@ type renderer struct {
 	// -1 when none is due. Waiting avoids blank lines around empty blocks.
 	gap   int
 	links int // used to number links
+	// htmlLists are the HTML lists left open by earlier blocks of the same
+	// container. Blank lines split a list into several blocks.
+	htmlLists []htmlList
 
 	decoder *bufio.Writer
 	decoded bytes.Buffer
@@ -173,7 +176,10 @@ func (r *renderer) nested(n ast.Node, p prefix, tight bool, depth int) {
 	}
 	r.prefixes = append(r.prefixes, p)
 	r.indent += p.width
+	lists := r.htmlLists
+	r.htmlLists = nil
 	r.children(n, tight, depth)
+	r.htmlLists = lists
 	r.prefixes = r.prefixes[:len(r.prefixes)-1]
 	r.indent -= p.width
 }
@@ -226,8 +232,10 @@ func (r *renderer) block(n ast.Node, depth int) {
 			source.Write(n.ClosureLine.Value(r.source))
 		}
 		b := r.newBuilder()
+		b.lists = r.htmlLists
 		b.html(source.String())
 		r.flow(b)
+		r.htmlLists = b.lists
 	case *extast.Table:
 		r.table(n)
 	case *extast.FootnoteList:

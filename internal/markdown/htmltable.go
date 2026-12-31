@@ -28,6 +28,7 @@ type htmlTable struct {
 	style    style
 	link     link
 	openTags int
+	lists    []htmlList
 }
 
 // startTableTag handles a start tag that belongs to an HTML table, and reports
@@ -43,7 +44,7 @@ func (b *builder) startTableTag(name string, attribute func(string) string) bool
 		b.split()
 		b.table = &htmlTable{
 			header: true, outside: b.current,
-			style: b.style, link: b.link, openTags: len(b.openTags),
+			style: b.style, link: b.link, openTags: len(b.openTags), lists: b.lists,
 		}
 		b.inTable = true
 		if name == "tr" {
@@ -175,13 +176,14 @@ func (b *builder) endTable() {
 	b.leaveCell()
 	table := b.table
 	b.table = nil
+	b.lists = table.lists
 	b.inTable = false
 	b.split(&part{table: table})
 }
 
 func (r *renderer) htmlTable(t *htmlTable) {
 	columns := 0
-	filled := false
+	filled := 0 // rows up to the last one with content
 	rows := make([]tableRow, len(t.rows))
 	for i, cells := range t.rows {
 		columns = max(columns, len(cells))
@@ -189,12 +191,15 @@ func (r *renderer) htmlTable(t *htmlTable) {
 		for column, cell := range cells {
 			if cell != nil && strings.TrimSpace(cell.text.String()) != "" {
 				rows[i][column] = cell.glyphs()
-				filled = true
+				filled = i + 1
 			}
 		}
 	}
-	if !filled {
-		return // Blank lines moved the content of the cells out of the table.
+	// Blank lines move what follows them out of the table. Drop the rows that this
+	// leaves empty at the end.
+	rows = rows[:filled]
+	if filled == 0 {
+		return
 	}
 	header := make(tableRow, columns)
 	if t.header {
