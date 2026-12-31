@@ -66,6 +66,23 @@ func TestRenderLayout(t *testing.T) {
 		},
 		{name: "table too narrow for its columns", width: 12, source: "|A|B|C|\n|-|-|-|\n|1111|2222|3333|\n|4|5|6|", want: "A: 1111\nB: 2222\nC: 3333\n\nA: 4\nB: 5\nC: 6"},
 		{name: "html", source: "<div align=center>\n<h1>Title</h1>\n<p>a<br>b &amp; c</p>\n<ul><li>x</li><li>y</li></ul>\n<script>evil()</script>\n</div>", want: "Title\na\nb & c\n• x\n• y"},
+		{name: "html preformatted text", width: 12, source: "<pre>\none <b>two</b> three four\n\tx &lt;\n\n  y\n</pre>", want: "    one two three four\n        x <\n\n      y"},
+		{name: "text around preformatted text", source: "<div>a  b<pre>c  d</pre>e  f</div>", want: "a b\n    c  d\ne f"},
+		{name: "html ordered list", source: "<ol start=3><li>a<ul><li>b</li></ul></li><li><p>c</p></li></ol>\nd", want: "3. a\n  • b\n4. c\nd"},
+		{name: "html list without content", source: "<ul><li></li><li>a</ul>", want: "•\n• a"},
+		{
+			name:   "html table",
+			source: "<table>\n<caption>Cap</caption>\n<thead><tr><th>A</th><th align=right>B</th><th>C</th></tr></thead>\n<tr><td>x</td><td></td><td>y</td></tr>\n<tr><td></td><td>10</td><td>a<br><i>b</i></td></tr>\n</table>\nend",
+			want: "Cap\n┌───┬────┬───┐\n│ A │  B │ C │\n├───┼────┼───┤\n│ x │    │ y │\n├───┼────┼───┤\n" +
+				"│   │ 10 │ a │\n│   │    │ b │\n└───┴────┴───┘\nend",
+		},
+		{
+			name:   "html table with spans",
+			source: "<table><tr><td rowspan=2>a<td colspan=2>b<tr><td>c<td>d<tr><td>e</table>",
+			want:   "┌───┬───┬───┐\n│ a │ b │   │\n│   │ c │ d │\n│ e │   │   │\n└───┴───┴───┘",
+		},
+		{name: "html table around Markdown", source: "<table><tr><td>\n\n**a**\n\n</td></tr></table>", want: "a"},
+		{name: "nested html table", source: "<table><tr><td>a<table><tr><td>b</td><td>c</td></tr></table></td><td>d</td></tr></table>", want: "┌───────┬───┐\n│ a     │ d │\n│ b │ c │   │\n└───────┴───┘"},
 		{name: "inline html", source: "press <kbd>Ctrl</kbd>+<b>C</b><br/>now", want: "press Ctrl+C\nnow"},
 		{name: "image description", source: "![Build](https://x.org/b.svg) ![](a/b.png)", want: "[image: Build] [image: b.png]"},
 	}
@@ -148,6 +165,7 @@ func TestRenderReplacesControlCharacters(t *testing.T) {
 		"![" + command + "](u" + command + ")",
 		"|" + command + "|\n|-|\n|" + command + "|",
 		"<p title='" + command + "'>" + command + "&#27;[2J<a href='&#27;" + command + "'>x</a><img src='" + command + "'></p>",
+		"<pre>" + command + "&#27;[2J</pre><table><tr><td align='" + command + "'>" + command + "</table>",
 		"a[^" + command + "]\n\n[^" + command + "]: b",
 	}
 	for _, source := range sources {
@@ -203,6 +221,24 @@ func TestRenderImages(t *testing.T) {
 	}
 }
 
+func TestRenderLinksImageCaption(t *testing.T) {
+	var out strings.Builder
+	opts := Options{
+		Width: 40,
+		Link:  func(destination string) string { return destination },
+		Image: func(string, int, int) func() error {
+			return func() error { out.WriteString("<image>"); return nil }
+		},
+	}
+	if err := Parse([]byte("[![logo](a.png)](u) [![](a.png)](v) ![x](a.png)")).Render(&out, opts); err != nil {
+		t.Fatalf("Render returned error: %v", err)
+	}
+	want := "<image>\n\x1b]8;id=1;u\x1b\\\x1b[4;34mlogo\x1b[0m\x1b]8;;\x1b\\\n<image>\n\x1b]8;id=2;v\x1b\\\x1b[4;34mv\x1b[0m\x1b]8;;\x1b\\\n<image>"
+	if out.String() != want {
+		t.Fatalf("unexpected output:\nwant %q\n got %q", want, out.String())
+	}
+}
+
 func TestRenderStaysWithinWidth(t *testing.T) {
 	source := "# Heading that is long\n\n- item one two three\n  > quote with several words\n  >\n  > | a | b |\n  > |---|---|\n  > | some words | 日本語テキスト |\n\n" + strings.Repeat("> ", 30) + "deep"
 	for width := 1; width <= 60; width++ {
@@ -230,6 +266,10 @@ func TestRenderDeepNesting(t *testing.T) {
 		strings.Repeat("[", 50_000),
 		strings.Repeat("![", 5_000) + "a" + strings.Repeat("](b)", 5_000),
 		strings.Repeat("<b>", 50_000),
+		strings.Repeat("<table><tr><td>", 20_000),
+		"<table>" + strings.Repeat("<tr><td colspan=1000 rowspan=1000>a", 1_000),
+		strings.Repeat("<ol><li>", 20_000),
+		"<pre>" + strings.Repeat("a\n", 50_000),
 	} {
 		if err := Parse([]byte(source)).Render(io.Discard, Options{Width: 80}); err != nil {
 			t.Fatalf("Render returned error: %v", err)

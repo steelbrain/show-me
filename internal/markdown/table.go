@@ -26,6 +26,12 @@ func (r *renderer) table(n *extast.Table) {
 			rows = append(rows, row)
 		}
 	}
+	r.drawTable(header, rows, n.Alignments)
+}
+
+// drawTable writes a table with as many columns as header, which can be empty
+// cells. No row may have more.
+func (r *renderer) drawTable(header tableRow, rows []tableRow, alignments []extast.Alignment) {
 	columns := len(header)
 	if columns == 0 {
 		return
@@ -51,7 +57,7 @@ func (r *renderer) table(n *extast.Table) {
 		hasHeader = hasHeader || len(cell) > 0
 	}
 	if hasHeader {
-		r.tableLines(header, widths, n.Alignments)
+		r.tableLines(header, widths, alignments)
 		if len(rows) > 0 {
 			r.tableRule(widths, "├", "┼", "┤")
 		}
@@ -60,7 +66,7 @@ func (r *renderer) table(n *extast.Table) {
 		if i > 0 && separate {
 			r.tableRule(widths, "├", "┼", "┤")
 		}
-		r.tableLines(row, widths, n.Alignments)
+		r.tableLines(row, widths, alignments)
 	}
 	r.tableRule(widths, "└", "┴", "┘")
 }

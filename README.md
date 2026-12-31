@@ -69,6 +69,7 @@ HTML tags. Standard input is always read as an image.
   the width is written as a list of `header: value` lines.
 - Local images are shown at their own size, or at the `width` of an HTML `<img>`,
   and shrunk to fit the terminal and `--height`. `--background` applies to them.
+- An image that is a link gets a clickable caption below it.
 - Images inside tables, remote images, and images that cannot be read are replaced
   by their description. `show-me` never downloads anything.
 

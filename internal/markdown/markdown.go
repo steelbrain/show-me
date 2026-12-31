@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -255,7 +256,7 @@ func (r *renderer) heading(n *ast.Heading) {
 	}
 }
 
-// flow writes wrapped text and the images between it. It returns the width of
+// flow writes wrapped text and the images and HTML tables between it. It returns the width of
 // the widest text line.
 func (r *renderer) flow(b *builder) int {
 	widest := 0
@@ -267,9 +268,21 @@ func (r *renderer) flow(b *builder) int {
 			}
 			continue
 		}
-		for _, line := range wrap(part.glyphs(), r.available()) {
+		if part.table != nil {
+			r.htmlTable(part.table)
+			continue
+		}
+		width, indent := r.available(), ""
+		if part.preformatted {
+			width, indent = math.MaxInt, codeIndent
+		}
+		for _, line := range wrap(part.glyphs(), width) {
 			widest = max(widest, lineWidth(line))
-			r.line(paint(line))
+			if len(line) == 0 {
+				r.line("")
+				continue
+			}
+			r.line(indent + paint(line))
 		}
 	}
 	return widest

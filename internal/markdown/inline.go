@@ -20,11 +20,14 @@ type run struct {
 	attrs *attributes
 }
 
-// part is either styled text or an image.
+// part is styled text, an image, or an HTML table.
 type part struct {
-	text  strings.Builder
-	runs  []run
-	image func() error
+	text strings.Builder
+	runs []run
+	// preformatted text is laid out like a code block.
+	preformatted bool
+	image        func() error
+	table        *htmlTable
 }
 
 // builder collects the inline content of one block.
@@ -45,6 +48,17 @@ type builder struct {
 	space bool
 
 	openTags []openTag
+	// verbatim is true inside <pre>, where whitespace is kept.
+	verbatim bool
+	lists    []htmlList
+	table    *htmlTable // the open one, if any
+}
+
+// htmlList is an open HTML list. Number is that of the next item, for lists that
+// are ordered.
+type htmlList struct {
+	ordered bool
+	number  int
 }
 
 // openTag is an HTML tag waiting for its end, with the state to restore then.
@@ -59,6 +73,7 @@ func (r *renderer) newBuilder() *builder {
 }
 
 func (b *builder) parts() []*part {
+	b.endTable() // A blank line ends an HTML block, even inside a table.
 	return append(b.done, b.current)
 }
 
@@ -107,6 +122,31 @@ func (b *builder) newline() {
 func (b *builder) startLine() {
 	if !b.fresh {
 		b.newline()
+	}
+}
+
+// endLine ends the current line unless it is empty. Unlike startLine, it also ends
+// a line that has only a list marker.
+func (b *builder) endLine() {
+	if text := b.current.text.String(); text != "" && !strings.HasSuffix(text, "\n") {
+		b.newline()
+	}
+}
+
+// split puts what follows in a new part.
+func (b *builder) split(parts ...*part) {
+	b.done = append(append(b.done, b.current), parts...)
+	b.current = &part{}
+	b.fresh = true
+}
+
+// addVerbatim adds text with its whitespace.
+func (b *builder) addVerbatim(s string) {
+	for i, line := range strings.Split(s, "\n") {
+		if i > 0 {
+			b.newline()
+		}
+		b.write(sanitize(expandTabs(line)))
 	}
 }
 
@@ -233,9 +273,17 @@ func (b *builder) image(destination string, description string, width int) {
 	}
 	if b.r.opts.Image != nil && !b.inTable {
 		if show := b.r.opts.Image(destination, width, b.r.available()); show != nil {
-			b.done = append(b.done, b.current, &part{image: show})
-			b.current = &part{}
-			b.fresh = true
+			preformatted := b.current.preformatted
+			b.split(&part{image: show})
+			b.current.preformatted = preformatted
+			if b.link != (link{}) {
+				// Terminals cannot link an image, so link a caption below it.
+				if strings.TrimSpace(description) == "" {
+					description = b.link.address
+				}
+				b.addText(description)
+				b.newline()
+			}
 			return
 		}
 	}
@@ -266,7 +314,11 @@ func (b *builder) html(source string) {
 		token := tokens.Token()
 		switch kind {
 		case xhtml.TextToken:
-			if hidden == "" {
+			switch {
+			case hidden != "":
+			case b.verbatim:
+				b.addVerbatim(token.Data)
+			default:
 				b.addText(token.Data)
 			}
 		case xhtml.StartTagToken, xhtml.SelfClosingTagToken:
@@ -292,6 +344,10 @@ func (b *builder) startTag(token xhtml.Token) {
 			}
 		}
 		return ""
+	}
+
+	if b.startTableTag(token.Data, attribute) {
+		return
 	}
 
 	saved := openTag{name: token.Data, style: b.style, link: b.link}
@@ -327,12 +383,26 @@ func (b *builder) startTag(token xhtml.Token) {
 			b.write(" │ ")
 			b.space = true
 		}
+	case token.Data == "li":
+		b.endLine()
+		b.write(b.listMarker())
+		b.fresh = true // An inner paragraph starts on the same line.
 	case isBlockTag(token.Data):
 		b.startLine()
-		if token.Data == "li" {
-			b.write("• ")
-			b.space = true
+	}
+	switch token.Data {
+	case "ul", "ol":
+		number, err := strconv.Atoi(attribute("start"))
+		if err != nil {
+			number = 1
 		}
+		b.lists = append(b.lists, htmlList{ordered: token.Data == "ol", number: number})
+	case "pre":
+		if !b.inTable && !b.plain {
+			b.split()
+			b.current.preformatted = true
+		}
+		b.verbatim = true
 	}
 	// Browsers also ignore the slash in tags like <b/>.
 	if b.style != saved.style || b.link != saved.link {
@@ -340,7 +410,24 @@ func (b *builder) startTag(token xhtml.Token) {
 	}
 }
 
+// listMarker returns the marker for the next item of the innermost HTML list.
+func (b *builder) listMarker() string {
+	if len(b.lists) == 0 {
+		return "• "
+	}
+	indent := strings.Repeat("  ", min(len(b.lists)-1, 10))
+	list := &b.lists[len(b.lists)-1]
+	if !list.ordered {
+		return indent + "• "
+	}
+	list.number++
+	return indent + strconv.Itoa(list.number-1) + ". "
+}
+
 func (b *builder) endTag(name string) {
+	if b.endTableTag(name) {
+		return
+	}
 	for i := len(b.openTags) - 1; i >= 0; i-- {
 		if b.openTags[i].name == name {
 			b.style, b.link = b.openTags[i].style, b.openTags[i].link
@@ -349,7 +436,16 @@ func (b *builder) endTag(name string) {
 		}
 	}
 	if isBlockTag(name) {
-		b.startLine()
+		b.endLine()
+	}
+	switch name {
+	case "ul", "ol":
+		b.lists = b.lists[:max(len(b.lists)-1, 0)]
+	case "pre":
+		if b.current.preformatted {
+			b.split()
+		}
+		b.verbatim = false
 	}
 }
 
